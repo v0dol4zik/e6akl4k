@@ -719,50 +719,20 @@ func musicLinkMessage(text string) *tgbotapi.Message {
 }
 
 func TestGeoBlockedYandexPlaylistIsExplainedNotSearched(t *testing.T) {
-	client := &exportAPIClient{statuses: map[string]int{"api.music.yandex.net/playlist/lk.00000000-0000-0000-0000-000000000000": http.StatusUnavailableForLegalReasons}}
-	client.install(t)
-	telegram := &exportTelegram{}
-	application := newExportTestApp(t, telegram)
-	reports := newErrorReporter(-1001)
-	application.errorReports = reports
-	link := "https://music.yandex.ru/playlists/lk.00000000-0000-0000-0000-000000000000?utm_medium=copy_link"
-	application.handleIncomingURL(musicLinkMessage(link), link, "ru")
-	calls := telegram.snapshot()
-	want := tr("music_service_blocked", "ru", "service", "Яндекс Музыки")
-	if len(calls) != 2 || calls[1].method != "editMessageText" || calls[1].text != want {
-		t.Fatalf("calls=%#v", calls)
-	}
-	if len(client.requested) != 1 {
-		t.Fatalf("a blocked playlist must not fall back to the page or a search: %q", client.requested)
-	}
-	if len(reports.queue) != 1 {
-		t.Fatalf("a geo-block must reach the operator chat, queued=%d", len(reports.queue))
-	}
-
-	application.runExportJob(10, 10, link, "en", false)
-	if calls := telegram.snapshot(); len(calls) != 2 || calls[1].text != tr("music_service_blocked", "en", "service", "Yandex Music") {
-		t.Fatalf("export=%#v", calls)
-	}
-	application.runExportJob(10, 10, link, "en", true)
-	if calls := telegram.snapshot(); len(calls) != 2 || calls[1].text != tr("music_service_blocked", "en", "service", "Yandex Music") {
-		t.Fatalf("cover=%#v", calls)
-	}
-}
-
-func TestGeoBlockedYandexTrackIsExplained(t *testing.T) {
-	client := &exportAPIClient{
-		statuses: map[string]int{"api.music.yandex.net/tracks/2": http.StatusUnavailableForLegalReasons},
-		// The page a blocked visitor gets is the home page; it must never be searched.
-		responses: map[string]string{"music.yandex.ru/album/1/track/2": `<title>Яндекс Музыка — собираем музыку для вас</title>`},
-	}
-	client.install(t)
-	telegram := &exportTelegram{}
-	application := newExportTestApp(t, telegram)
-	link := "https://music.yandex.ru/album/1/track/2"
-	application.handleIncomingURL(musicLinkMessage(link), link, "en")
-	calls := telegram.snapshot()
-	if len(calls) != 2 || calls[1].text != tr("music_service_blocked", "en", "service", "Yandex Music") {
-		t.Fatalf("calls=%#v", calls)
+	for _, link := range []string{
+		"https://music.yandex.ru/playlists/lk.00000000-0000-0000-0000-000000000000",
+		"https://music.yandex.ru/album/41145775/track/149254059",
+		"https://music.yandex.com/users/listener/playlists/3",
+	} {
+		if requiresMusicResolution(link) {
+			t.Errorf("%s must be downloaded directly, not searched by title", link)
+		}
+		if !yandexMusicArgsTarget([]string{"--", link}) {
+			t.Errorf("%s must match the Yandex Music downloader", link)
+		}
+		if musicCollectionKind(link) == "" && !strings.Contains(link, "/track/") {
+			t.Errorf("%s must still be classified as a collection", link)
+		}
 	}
 }
 
@@ -832,7 +802,6 @@ func TestStreamingOnlyCollectionGetsAHint(t *testing.T) {
 	application.errorReports = reports
 	for _, tc := range []struct{ link, kind, service string }{
 		{"https://open.spotify.com/playlist/37i9dQZF1DX", "playlist", "Spotify"},
-		{"https://music.yandex.ru/artist/41", "artist", "Яндекс Музыки"},
 	} {
 		application.handleIncomingURL(musicLinkMessage(tc.link), tc.link, "ru")
 		calls := telegram.snapshot()

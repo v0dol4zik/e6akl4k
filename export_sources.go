@@ -101,10 +101,10 @@ func streamingTrackLink(host string, parsed *url.URL, segments []string) bool {
 
 // musicCollectionKind names the playlist, album or artist page behind a music-service link
 // ("playlist", "album", "artist"). It is empty for tracks and unrecognised paths, which are
-// searched on YouTube as one track.
+// sent to the corresponding source downloader as one track.
 func musicCollectionKind(rawURL string) string {
 	parsed, err := url.Parse(rawURL)
-	if err != nil || !requiresMusicResolution(rawURL) {
+	if err != nil || (!requiresMusicResolution(rawURL) && !yandexMusicLink(rawURL)) {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
@@ -119,6 +119,9 @@ func musicCollectionKind(rawURL string) string {
 		case segments[0] == "artist":
 			return "artist"
 		}
+		return ""
+	}
+	if hostWithin(host, "youtube.com") || host == "youtu.be" {
 		return ""
 	}
 	if streamingTrackLink(host, parsed, segments) {
