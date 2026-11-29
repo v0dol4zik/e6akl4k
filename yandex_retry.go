@@ -17,6 +17,8 @@ func yandexTransientMessage(stderr string) bool {
 	low := strings.ToLower(stderr)
 	return strings.Contains(low, "timed out") ||
 		strings.Contains(low, "connection reset") ||
+		strings.Contains(low, "connection has been closed") ||
+		strings.Contains(low, "ssl connection has been closed") ||
 		strings.Contains(low, "temporarily unavailable") ||
 		strings.Contains(low, "temporary network failure") ||
 		strings.Contains(low, "connection timed out")
