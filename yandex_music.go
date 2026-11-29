@@ -121,6 +121,7 @@ func (d *downloader) yandexMusicExtractorArgs(args []string) ([]string, func(), 
 	}
 
 	options := []string{"--plugin-dirs", dir}
+	options = append(options, "--socket-timeout", "30", "--retries", "5", "--extractor-retries", "5")
 	if d.yandexProxy != nil {
 		options = append(options, "--proxy", d.yandexProxy.String())
 	}
