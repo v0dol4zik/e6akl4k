@@ -803,8 +803,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	} else {
 		progressFile := filepath.Join(sessionDir, "progress.log")
 		_, stderr, err = d.runWithProgress(ctx, argsFor(selected, progressFile), progressFile, progress, total)
-		for attempt := 1; attempt <= 3 && yandexTransientNetworkFailure([]string{"--", url}, stderr+"\n"+errorText(err), ctx); attempt++ {
-			log.Printf("Яндекс Музыка оборвал соединение, повторяю загрузку, попытка %d из 2", attempt)
+		for attempt := 1; attempt <= 4 && yandexTransientNetworkFailure([]string{"--", url}, stderr+"\n"+errorText(err), ctx); attempt++ {
+			log.Printf("Яндекс Музыка оборвал соединение, повторяю загрузку, попытка %d из 4", attempt)
 			time.Sleep(time.Duration(attempt) * time.Second)
 			for _, path := range regularFilePaths(sessionDir) {
 				_ = os.Remove(path)
