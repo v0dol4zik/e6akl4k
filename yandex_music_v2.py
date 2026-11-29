@@ -968,9 +968,8 @@ class YandexMusicAlbumIE(InfoExtractor):
     """All tracks of a Yandex Music album: https://music.yandex.ru/album/<id>
 
     Shadows the broken built-in ``yandexmusic:album`` extractor. The track
-    list is taken from the page's preloaded data: a flat ``tracks`` array
-    for regular albums, or a per-volume ``volumes`` array of arrays for
-    large/multi-disc albums (both verified to contain the full list).
+    list comes from the album API with tracks, which the signed-in web shell
+    uses for the actual track list.
     """
 
     IE_NAME = 'yandexmusic:album'
@@ -978,15 +977,15 @@ class YandexMusicAlbumIE(InfoExtractor):
 
     def _real_extract(self, url):
         album_id = self._match_id(url)
-        webpage = self._download_webpage(
-            url, album_id,
-            note='Yandex Music: downloading album page',
-            errnote='Yandex Music: failed to download album page')
-        data = _preloaded_object(_rsc_payload(webpage), 'preloadedAlbum')
-        if data is None:
+        data = self._download_json(
+            f'{_API}/albums/{album_id}/with-tracks', album_id,
+            note='Yandex Music: downloading album track list',
+            headers=_api_headers(),
+            errnote='Yandex Music: failed to download album track list')
+        if not isinstance(data, dict):
             raise ExtractorError(
-                f'Yandex Music: album {album_id} not found in page '
-                '(does the album exist and are cookies valid?)', expected=True)
+                f'Yandex Music: album {album_id} not found in API response',
+                expected=True)
         if not data.get('available', True):
             raise ExtractorError(
                 f'Yandex Music: album {album_id} is not available', expected=True)
