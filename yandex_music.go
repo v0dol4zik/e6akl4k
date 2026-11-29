@@ -57,6 +57,7 @@ func (d *downloader) yandexMusicCookies() (string, func(), error) {
 	}
 
 	var filtered bytes.Buffer
+	filtered.WriteString("# Netscape HTTP Cookie File\n")
 	cookies := 0
 	sessionID := false
 	for _, row := range bytes.Split(snapshot.data, []byte("\n")) {
