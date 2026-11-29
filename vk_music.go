@@ -164,6 +164,9 @@ func singleSourceURL(rawURL string) bool {
 // VK origins enter the temporary jar, even if the user exported all sites.
 func (d *downloader) isolatedCookiesForArgs(args []string) (string, func(), error) {
 	if _, ok := vkMusicArgsTarget(args); !ok {
+		if yandexMusicArgsTarget(args) {
+			return d.yandexMusicCookies()
+		}
 		return d.isolatedCookieFile()
 	}
 	path := d.vkCookiesFile
@@ -234,6 +237,9 @@ func (d *downloader) sourceExtractorArgs(args []string) ([]string, func(), error
 	if _, ok := vkMusicArgsTarget(args); ok {
 		return d.vkMusicExtractorArgs(args)
 	}
+	if yandexMusicArgsTarget(args) {
+		return d.yandexMusicExtractorArgs(args)
+	}
 	return d.newgroundsExtractorArgs(args)
 }
 
@@ -299,6 +305,19 @@ func (d *downloader) verifyVKMusicAudio(ctx context.Context, path string, expect
 	if expected <= 0 {
 		return errors.New(vkMusicErrorMessage("protocol"))
 	}
+	seconds, err := d.audioFileDuration(ctx, path)
+	if err != nil {
+		return errors.New(vkMusicErrorMessage("protocol"))
+	}
+	margin := max(2.0, float64(expected)*0.02)
+	if seconds+margin < float64(expected) {
+		return errors.New(vkMusicErrorMessage("preview_only"))
+	}
+	return nil
+}
+
+// audioFileDuration returns the duration of a downloaded audio file in seconds.
+func (d *downloader) audioFileDuration(ctx context.Context, path string) (float64, error) {
 	bin := "ffprobe"
 	if d.ffmpegBin != "" {
 		bin = filepath.Join(filepath.Dir(d.ffmpegBin), "ffprobe")
@@ -307,15 +326,11 @@ func (d *downloader) verifyVKMusicAudio(ctx context.Context, path string, expect
 	defer cancel()
 	output, err := exec.CommandContext(ctx, bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 	seconds, parseErr := strconv.ParseFloat(strings.TrimSpace(string(output)), 64)
 	if err != nil || parseErr != nil || !(seconds > 0) {
-		return errors.New(vkMusicErrorMessage("protocol"))
+		return 0, errors.New("не удалось определить длительность аудио")
 	}
-	margin := max(2.0, float64(expected)*0.02)
-	if seconds+margin < float64(expected) {
-		return errors.New(vkMusicErrorMessage("preview_only"))
-	}
-	return nil
+	return seconds, nil
 }

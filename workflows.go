@@ -317,7 +317,7 @@ func requiresMusicResolution(raw string) bool {
 		return false
 	}
 	host := strings.ToLower(parsed.Hostname())
-	for _, domain := range []string{"spotify.com", "music.apple.com", "deezer.com", "tidal.com", "music.yandex.ru", "music.yandex.com", "music.yandex.kz", "music.yandex.by", "music.yandex.uz"} {
+	for _, domain := range []string{"spotify.com", "music.apple.com", "deezer.com", "tidal.com"} {
 		if host == domain || strings.HasSuffix(host, "."+domain) {
 			return true
 		}

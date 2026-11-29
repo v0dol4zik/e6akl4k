@@ -17,7 +17,7 @@
 
 `e6akl4k` is a self-hosted Telegram bot for finding and downloading music. It can search for tracks by name: for example, send `Lunar Abyss - Lchavasse` and the bot will show the results it found on YouTube — pick the right one, choose the download quality, and receive the finished track file.
 
-Supported audio links, including Newgrounds tracks, are downloaded directly from their source. The bot also handles albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, tracklist and cover export, and last.fm lists. Spotify, Apple Music, Deezer, Tidal, and Yandex Music links are used as search hints rather than direct audio sources.
+Supported audio links, including Newgrounds tracks and Yandex Music tracks with a valid Yandex session, are downloaded directly from their source. The bot also handles albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, tracklist and cover export, and last.fm lists. Spotify, Apple Music, Deezer, and Tidal links are used as search hints rather than direct audio sources.
 
 Send a voice message with 5–20 seconds of music playing in the private chat: the bot will recognize the song through Shazam and send the full track as MP3 320. Recordings of 3 to 60 seconds and up to 2 MiB are accepted. If the YouTube match is uncertain, the bot will offer versions to choose from. Docker includes recognition support; [native setup](docs/configuration.md#music-recognition) uses Python and `requirements-shazam.txt`, with no Shazam API key.
 

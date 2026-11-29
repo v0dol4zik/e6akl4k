@@ -249,6 +249,8 @@ type downloader struct {
 	downloadDir        string
 	cookiesFile        string
 	vkCookiesFile      string
+	yandexCookiesFile  string
+	yandexProxy        *url.URL
 	vkGate             vkMusicGate
 	maxFileSize        int64
 	maxPlaylistTracks  int
@@ -344,6 +346,7 @@ func newDownloader(downloadDir string, maxFileSize int64) (*downloader, error) {
 		downloadDir:       absoluteDir,
 		cookiesFile:       cookiesFile,
 		vkCookiesFile:     strings.TrimSpace(os.Getenv("VK_COOKIES_FILE")),
+		yandexCookiesFile: strings.TrimSpace(os.Getenv("YANDEX_COOKIES_FILE")),
 		maxFileSize:       maxFileSize,
 		maxPlaylistTracks: maxPlaylistTracks,
 		probeCache:        newProbeJSONCache(),
@@ -652,6 +655,13 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		results[resultIndex].applyManifest(downloaded[match], format, quality)
 		if _, vk := parseVKMusicURL(url); vk {
 			if err := d.verifyVKMusicAudio(ctx, path, max(int(entry.Duration), results[resultIndex].DurationSeconds)); err != nil {
+				_ = os.Remove(path)
+				results[resultIndex].FilePath = ""
+				results[resultIndex].Error = err.Error()
+			}
+		}
+		if yandexMusicLink(url) {
+			if err := d.verifyYandexMusicAudio(ctx, path, max(int(entry.Duration), results[resultIndex].DurationSeconds)); err != nil {
 				_ = os.Remove(path)
 				results[resultIndex].FilePath = ""
 				results[resultIndex].Error = err.Error()
