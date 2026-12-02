@@ -85,6 +85,7 @@ var texts = map[string]map[string]string{
 	"recognition_listening":     {"ru": "<b>слушаю и распознаю музыку…</b>", "en": "<b>listening and recognizing the music…</b>"},
 	"recognition_found":         {"ru": "<b>распознано:</b> {track}", "en": "<b>recognized:</b> {track}"},
 	"recognition_choose":        {"ru": "нашёл похожие версии на YouTube. выбери нужную — пришлю её в MP3 320:", "en": "found similar versions on YouTube. choose the right one and i'll send it as MP3 320:"},
+	"recognition_retry":         {"ru": "не тот трек", "en": "not that track"},
 	"recognition_not_found":     {"ru": "не удалось распознать песню. попробуй записать 5–20 секунд музыки погромче, без разговоров.", "en": "couldn't recognize the song. try recording 5–20 seconds of clearer music without talking."},
 	"recognition_no_source":     {"ru": "песню распознал, но не нашёл её на YouTube. попробуй поиск по исполнителю и названию.", "en": "recognized the song but couldn't find it on YouTube. try searching by its artist and title."},
 	"recognition_too_short":     {"ru": "запись слишком короткая. запиши хотя бы 3 секунды музыки, лучше 5–20 секунд.", "en": "the recording is too short. record at least 3 seconds of music, ideally 5–20 seconds."},

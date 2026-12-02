@@ -45,7 +45,7 @@ func TestShazamRecognizerHandlesProviderResults(t *testing.T) {
 			r := &shazamRecognizer{python: python, ffmpeg: ffmpeg}
 			path := filepath.Join(t.TempDir(), "voice")
 			got, err := r.recognize(context.Background(), path)
-			if got != tt.want || !errors.Is(err, tt.err) {
+			if got.Title != tt.want.Title || got.Artist != tt.want.Artist || !errors.Is(err, tt.err) {
 				t.Fatalf("recognize()=%#v err=%v, want=%#v err=%v", got, err, tt.want, tt.err)
 			}
 			if _, err := os.Stat(filepath.Join(filepath.Dir(path), "sample.wav")); !os.IsNotExist(err) {
@@ -191,12 +191,14 @@ func TestShazamRecognizerDecodesAndBoundsOggVoice(t *testing.T) {
 	// Verify the actual decoded WAV at the Python boundary without contacting Shazam.
 	bin := filepath.Join(t.TempDir(), "python")
 	script := "#!" + python + `
-import json, sys, wave
-with wave.open(sys.argv[-1], "rb") as audio:
+import json, os, sys, wave
+with wave.open(sys.argv[-2], "rb") as audio:
     assert audio.getnchannels() == 1
     assert audio.getframerate() == 16000
     assert audio.getsampwidth() == 2
-    assert audio.getnframes() == 60 * 16000
+    assert 0 < audio.getnframes() <= 12 * 16000
+    with open(os.path.join(os.path.dirname(sys.argv[-2]), "frames.log"), "a") as log:
+        log.write(str(audio.getnframes()) + "\n")
 print(json.dumps({"status": "ok", "title": "Track", "artist": "Artist"}))
 `
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
@@ -204,7 +206,11 @@ print(json.dumps({"status": "ok", "title": "Track", "artist": "Artist"}))
 	}
 	r := &shazamRecognizer{python: bin, ffmpeg: ffmpeg}
 	got, err := r.recognize(ctx, path)
-	if err != nil || got.Title != "Track" || got.Artist != "Artist" {
+	if err != nil || got.Title != "Track" || got.Artist != "Artist" || got.Votes != 2 || got.Attempts != 2 {
 		t.Fatalf("real voice decoding failed: track=%#v err=%v", got, err)
+	}
+	frames, err := os.ReadFile(filepath.Join(filepath.Dir(path), "frames.log"))
+	if err != nil || len(strings.Split(strings.TrimSpace(string(frames)), "\n")) != 2 {
+		t.Fatalf("recognition did not stop after two agreeing windows: %q err=%v", frames, err)
 	}
 }

@@ -78,6 +78,9 @@ type pendingURL struct {
 	// Batch holds every link of a multi-link message; BatchPreviews mirrors it index by index.
 	Batch         []string
 	BatchPreviews []mediaPreview
+	// Recognition stores the current Shazam result and its remaining alternatives
+	// for the one-time "not that track" callback. It never contains the voice file.
+	Recognition *recognizedTrack
 }
 
 type activeDownload struct {
@@ -389,6 +392,8 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handleRangeChoice(callback)
 	case strings.HasPrefix(data, "dl:"):
 		a.handleDownload(callback)
+	case strings.HasPrefix(data, "recognition_retry:"):
+		a.handleRecognitionRetry(callback)
 	case strings.HasPrefix(data, "export:"):
 		a.handleExportCallback(callback)
 	case strings.HasPrefix(data, "cover:"):

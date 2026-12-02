@@ -5,7 +5,7 @@ import json
 import sys
 
 
-async def recognize(path):
+async def recognize(path, timeout_seconds):
     from aiohttp_retry import ExponentialRetry
     from shazamio import HTTPClient, Shazam
 
@@ -18,7 +18,9 @@ async def recognize(path):
     client = RecognitionHTTPClient(
         retry_options=ExponentialRetry(attempts=2, max_timeout=2, statuses={429, 500, 502, 503, 504})
     )
-    result = await asyncio.wait_for(Shazam(http_client=client).recognize(path), timeout=35)
+    result = await asyncio.wait_for(
+        Shazam(http_client=client).recognize(path), timeout=timeout_seconds
+    )
     if not isinstance(result, dict):
         return {"status": "error"}
     track = result.get("track")
@@ -37,7 +39,13 @@ def main():
         print(json.dumps({"status": "unavailable"}))
         return
     try:
-        result = asyncio.run(recognize(sys.argv[1]))
+        timeout_seconds = 35
+        if len(sys.argv) > 2:
+            try:
+                timeout_seconds = max(5, min(35, int(sys.argv[2])))
+            except ValueError:
+                pass
+        result = asyncio.run(recognize(sys.argv[1], timeout_seconds))
     except ImportError:
         result = {"status": "unavailable"}
     except TimeoutError:
