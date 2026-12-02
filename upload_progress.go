@@ -140,6 +140,7 @@ func (p *uploadBatchProgress) update(path string, read int64) {
 
 type progressFile struct {
 	path     string
+	name     string
 	progress *uploadBatchProgress
 }
 
@@ -150,7 +151,15 @@ func (file progressFile) UploadData() (string, io.Reader, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	return filepath.Base(file.path), &progressReader{file: handle, path: file.path, progress: file.progress}, nil
+	name := file.name
+	if name == "" {
+		name = filepath.Base(file.path)
+	}
+	return name, &progressReader{file: handle, path: file.path, progress: file.progress}, nil
+}
+
+func uploadFileForResult(result downloadResult, progress *uploadBatchProgress) progressFile {
+	return progressFile{path: result.FilePath, name: downloadFileName(result), progress: progress}
 }
 
 type progressReader struct {

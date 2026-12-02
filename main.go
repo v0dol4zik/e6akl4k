@@ -1224,7 +1224,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		sent := 0
 		for _, item := range items {
 			progress := newUploadBatchProgress(reporter, item.size)
-			document := tgbotapi.NewDocument(chatID, progressFile{path: item.result.FilePath, progress: progress})
+			document := tgbotapi.NewDocument(chatID, uploadFileForResult(item.result, progress))
 			document.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			document.ParseMode = "HTML"
 			uploadStarted := time.Now()
@@ -1264,7 +1264,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		progress := newUploadBatchProgress(reporter, batchSize)
 		media := make([]interface{}, 0, len(batch))
 		for _, item := range batch {
-			input := tgbotapi.NewInputMediaAudio(progressFile{path: item.result.FilePath, progress: progress})
+			input := tgbotapi.NewInputMediaAudio(uploadFileForResult(item.result, progress))
 			input.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			input.ParseMode = "HTML"
 			input.Title = firstNonEmpty(item.result.Title, strings.TrimSuffix(filepath.Base(item.result.FilePath), filepath.Ext(item.result.FilePath)))
@@ -1276,7 +1276,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		var sendErr error
 		uploadStarted := time.Now()
 		if len(batch) == 1 {
-			audio := tgbotapi.NewAudio(chatID, progressFile{path: batch[0].result.FilePath, progress: progress})
+			audio := tgbotapi.NewAudio(chatID, uploadFileForResult(batch[0].result, progress))
 			audio.Caption, audio.ParseMode = buildCaption(batch[0].result, batch[0].size, format, lang, batch[0].index+1, len(results)), "HTML"
 			audio.Title, audio.Performer = batch[0].result.Title, batch[0].result.Artist
 			message, err := sendTelegram(a.bot, audio)
@@ -1300,7 +1300,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			}
 			for _, item := range batch {
 				fallbackProgress := newUploadBatchProgress(reporter, item.size)
-				audio := tgbotapi.NewAudio(chatID, progressFile{path: item.result.FilePath, progress: fallbackProgress})
+				audio := tgbotapi.NewAudio(chatID, uploadFileForResult(item.result, fallbackProgress))
 				audio.Title, audio.Performer = item.result.Title, item.result.Artist
 				audio.Caption, audio.ParseMode = buildCaption(item.result, item.size, format, lang, item.index+1, len(results)), "HTML"
 				fallbackStarted := time.Now()
