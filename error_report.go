@@ -216,6 +216,7 @@ func errorReportFingerprint(message string) string {
 var expectedErrorMarkers = []string{
 	"video unavailable", "видео недоступно", "this video is not available", "content isn't available",
 	"private video", "видео приватное",
+	"drm protected", "защищён drm",
 	"not available in your country", "заблокировано в этом регионе", "geo restrict", "geo-restrict",
 	"unsupported url", "ссылка не поддерживается", "is not a valid url",
 	"has been removed", "has been terminated", "no longer available",

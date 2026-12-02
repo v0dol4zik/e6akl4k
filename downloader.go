@@ -804,7 +804,7 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		progressFile := filepath.Join(sessionDir, "progress.log")
 		_, stderr, err = d.runWithProgress(ctx, argsFor(selected, progressFile), progressFile, progress, total)
 		for attempt := 1; attempt <= 4 && yandexTransientNetworkFailure([]string{"--", url}, stderr+"\n"+errorText(err), ctx); attempt++ {
-			log.Printf("Яндекс Музыка оборвал соединение, повторяю загрузку, попытка %d из 4", attempt)
+			log.Printf("Временный сбой Яндекс Музыки, повторяю загрузку, попытка %d из 4", attempt)
 			time.Sleep(time.Duration(attempt) * time.Second)
 			for _, path := range regularFilePaths(sessionDir) {
 				_ = os.Remove(path)
@@ -1131,6 +1131,11 @@ func (d *downloader) run(ctx context.Context, args ...string) ([]byte, string, e
 		firstArgs = argsBeforeSeparator(args, "--cookies", cookies)
 	}
 	stdout, stderr, err := d.runOnce(ctx, firstArgs)
+	for attempt := 1; attempt <= 4 && yandexTransientNetworkFailure(args, stderr+"\n"+errorText(err), ctx); attempt++ {
+		log.Printf("Временный сбой Яндекс Музыки, повторяю чтение источника, попытка %d из 4", attempt)
+		time.Sleep(time.Duration(attempt) * time.Second)
+		stdout, stderr, err = d.runOnce(ctx, firstArgs)
+	}
 	if err != nil && ctx.Err() == nil && newgroundsTarget(args) != "" && isForbiddenFailure(stderr) {
 		retryArgs, clearGuardCookies, guardErr := d.newgroundsGuardArgs(ctx, args, cookies)
 		if guardErr == nil {
@@ -1439,6 +1444,8 @@ func humanizeError(message string) string {
 		return "Cookies YouTube устарели (аккаунт обновил их в браузере). Нужен свежий cookies.txt из браузера, где выполнен вход в аккаунт."
 	case strings.Contains(low, "private video"):
 		return "Видео приватное."
+	case strings.Contains(low, "drm protected"):
+		return "Этот трек SoundCloud защищён DRM и недоступен для скачивания."
 	case strings.Contains(low, "requested format is not available") || strings.Contains(low, "only images are available"):
 		return "YouTube не отдал ни одной аудиодорожки. Проверь deno и remote component ejs:github."
 	case strings.Contains(low, "n challenge") || strings.Contains(low, "javascript runtime"):

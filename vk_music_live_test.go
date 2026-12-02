@@ -79,3 +79,36 @@ func TestVKMusicLive(t *testing.T) {
 		})
 	}
 }
+
+// TestVKMusicLiveAlbum covers the session-only playlist probe without downloading
+// the whole album. It uses the same isolated cookie jar as production.
+func TestVKMusicLiveAlbum(t *testing.T) {
+	rawURL := os.Getenv("VK_MUSIC_LIVE_ALBUM")
+	if rawURL == "" {
+		t.Skip("set VK_MUSIC_LIVE_ALBUM and VK_COOKIES_FILE for live verification")
+	}
+	bin := os.Getenv("VK_MUSIC_LIVE_YTDLP")
+	if bin == "" {
+		var err error
+		bin, err = exec.LookPath("yt-dlp")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := &downloader{
+		bin:           bin,
+		downloadDir:   t.TempDir(),
+		vkCookiesFile: os.Getenv("VK_COOKIES_FILE"),
+		probeCache:    newProbeJSONCache(),
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	preview, err := d.preview(ctx, rawURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.IsPlaylist || preview.TrackCount == 0 || preview.Extractor != "vk_music" {
+		t.Fatal("invalid live VK album preview")
+	}
+	t.Logf("album preview verified: tracks=%d", preview.TrackCount)
+}
