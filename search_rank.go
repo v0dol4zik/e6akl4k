@@ -6,7 +6,17 @@ import (
 	"unicode"
 )
 
-var versionMarkers = []string{"live", "remix", "nightcore", "karaoke", "cover", "sped up", "slowed", "instrumental", "remaster", "remastered"}
+var versionMarkers = []string{
+	"live", "remix", "nightcore", "karaoke", "cover", "sped up", "slowed", "reverb",
+	"instrumental", "acoustic", "remaster", "remastered", "tribute", "mashup",
+	"кавер", "ремикс", "лайв", "акустика", "караоке", "инструментал", "спид ап",
+}
+
+func hasVersionMarker(haystack, marker string) bool {
+	// rankCandidates normalizes both strings to letters/digits and single spaces,
+	// so padded phrase matching is enough and avoids "live" inside "olive".
+	return strings.Contains(" "+haystack+" ", " "+marker+" ")
+}
 
 func normalizeSearchText(value string) string {
 	value = strings.ToLower(strings.TrimSpace(value))
@@ -54,7 +64,7 @@ func rankCandidates(query string, expectedDuration int, candidates []inlineCandi
 		}
 		variant := false
 		for _, marker := range versionMarkers {
-			if strings.Contains(haystack, marker) && !strings.Contains(normalizedQuery, marker) {
+			if hasVersionMarker(haystack, marker) && !hasVersionMarker(normalizedQuery, marker) {
 				score -= 28
 				variant = true
 			}

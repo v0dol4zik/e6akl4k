@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -26,6 +27,12 @@ var shazamScript string
 type recognizedTrack struct {
 	Title  string `json:"title"`
 	Artist string `json:"artist"`
+	// Votes and Attempts describe agreement between recognition windows. Alternatives
+	// are other distinct Shazam results, ordered by votes; neither is provider metadata.
+	Votes        int               `json:"-"`
+	Attempts     int               `json:"-"`
+	Uncertain    bool              `json:"-"`
+	Alternatives []recognizedTrack `json:"-"`
 }
 
 type musicRecognizer interface {
@@ -38,7 +45,7 @@ type shazamRecognizer struct {
 }
 
 func (r *shazamRecognizer) recognize(ctx context.Context, path string) (recognizedTrack, error) {
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
 	// Normalize only a bounded sample locally. Shazam receives its fingerprint, not a media URL.
 	wav := filepath.Join(filepath.Dir(path), "sample.wav")
@@ -55,7 +62,59 @@ func (r *shazamRecognizer) recognize(ctx context.Context, path string) (recogniz
 		}
 		return recognizedTrack{}, errInvalidVoiceAudio
 	}
-	output, err := runRecognitionCommand(ctx, r.python, "-c", shazamScript, wav)
+	segments, cleanup, err := prepareRecognitionSegments(wav)
+	if err != nil {
+		return recognizedTrack{}, err
+	}
+	defer cleanup()
+	results := make([]recognizedTrack, 0, len(segments))
+	var recognitionErr error
+	attempt := func(segment recognitionSegment) {
+		track, err := r.recognizeSegment(ctx, segment.path)
+		if err == nil {
+			results = append(results, track)
+			return
+		}
+		if !errors.Is(err, errMusicNotRecognized) && recognitionErr == nil {
+			recognitionErr = err
+		}
+	}
+	for _, segment := range segments {
+		if ctx.Err() != nil {
+			break
+		}
+		attempt(segment)
+		if len(results) >= 2 {
+			best := summarizeRecognitionResults(results)
+			if best.Votes >= 2 && !best.Uncertain {
+				break
+			}
+		}
+	}
+	// A normalized retry is deliberately made only after every raw window missed.
+	if len(results) == 0 && ctx.Err() == nil && len(segments) > 0 {
+		if normalized, ok := normalizeRecognitionSamples(segments[0].samples); ok {
+			normalizedPath := filepath.Join(filepath.Dir(wav), "segment-normalized.wav")
+			if err := writeRecognitionWAV(normalizedPath, normalized); err == nil {
+				defer os.Remove(normalizedPath)
+				attempt(recognitionSegment{path: normalizedPath, samples: normalized})
+			}
+		}
+	}
+	if len(results) > 0 {
+		return summarizeRecognitionResults(results), nil
+	}
+	if ctx.Err() != nil {
+		return recognizedTrack{}, ctx.Err()
+	}
+	if recognitionErr != nil {
+		return recognizedTrack{}, recognitionErr
+	}
+	return recognizedTrack{}, errMusicNotRecognized
+}
+
+func (r *shazamRecognizer) recognizeSegment(ctx context.Context, path string) (recognizedTrack, error) {
+	output, err := runRecognitionCommand(ctx, r.python, "-c", shazamScript, path, strconv.Itoa(12))
 	if err != nil {
 		if ctx.Err() != nil {
 			return recognizedTrack{}, ctx.Err()

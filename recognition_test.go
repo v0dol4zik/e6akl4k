@@ -201,6 +201,75 @@ func TestVoiceRecognitionUncertainMatchRequiresOneTimeMP3Choice(t *testing.T) {
 	}
 }
 
+func TestVoiceRecognitionNotThatTrackOpensManualChoices(t *testing.T) {
+	a, tg := newVoiceTestApp(t, fullSongLookup)
+	a.handleMessage(voiceMessage())
+	if tg.audioCalls != 1 {
+		t.Fatalf("initial confident recognition did not deliver: %d", tg.audioCalls)
+	}
+	var retry string
+	for _, markup := range tg.markups {
+		for _, row := range markup.InlineKeyboard {
+			for _, button := range row {
+				if button.CallbackData != nil && strings.HasPrefix(*button.CallbackData, "recognition_retry:") {
+					retry = *button.CallbackData
+				}
+			}
+		}
+	}
+	if retry == "" {
+		t.Fatal("recognized result has no not-that-track button")
+	}
+	callback := &tgbotapi.CallbackQuery{
+		ID: "retry", From: &tgbotapi.User{ID: 10}, Data: retry,
+		Message: &tgbotapi.Message{MessageID: 1, Chat: &tgbotapi.Chat{ID: 10, Type: "private"}},
+	}
+	a.handleCallback(callback)
+	if tg.audioCalls != 1 {
+		t.Fatal("manual choices triggered another automatic download")
+	}
+	a.handleCallback(callback)
+	last := tg.markups[len(tg.markups)-1]
+	if len(last.InlineKeyboard) == 0 || last.InlineKeyboard[0][0].CallbackData == nil ||
+		!strings.HasPrefix(*last.InlineKeyboard[0][0].CallbackData, "dl:mp3:320:") {
+		t.Fatalf("manual YouTube choices are missing: %#v", last)
+	}
+}
+
+func TestVoiceRecognitionNotThatTrackUsesNextShazamAlternative(t *testing.T) {
+	a, tg := newVoiceTestApp(t, fullSongLookup)
+	a.recognizer = recognizerFunc(func(context.Context, string) (recognizedTrack, error) {
+		return recognizedTrack{
+			Title: "Wrong Song", Artist: "Artist", Uncertain: true,
+			Alternatives: []recognizedTrack{{Title: "Right Song", Artist: "Artist"}},
+		}, nil
+	})
+	a.handleMessage(voiceMessage())
+	var retry string
+	for _, markup := range tg.markups {
+		for _, row := range markup.InlineKeyboard {
+			for _, button := range row {
+				if button.CallbackData != nil && strings.HasPrefix(*button.CallbackData, "recognition_retry:") {
+					retry = *button.CallbackData
+				}
+			}
+		}
+	}
+	if retry == "" {
+		t.Fatal("conflicting recognition has no alternative button")
+	}
+	a.handleCallback(&tgbotapi.CallbackQuery{
+		ID: "alternative", From: &tgbotapi.User{ID: 10}, Data: retry,
+		Message: &tgbotapi.Message{MessageID: 1, Chat: &tgbotapi.Chat{ID: 10, Type: "private"}},
+	})
+	if len(tg.texts) == 0 || !strings.Contains(tg.texts[len(tg.texts)-1], "Right Song") {
+		t.Fatalf("alternative Shazam result was not presented: %q", tg.texts)
+	}
+	if tg.audioCalls != 0 {
+		t.Fatal("an alternative must require manual YouTube selection")
+	}
+}
+
 func TestVoiceRecognitionRejectsInvalidRequestsBeforeDownloading(t *testing.T) {
 	cases := []struct {
 		name   string

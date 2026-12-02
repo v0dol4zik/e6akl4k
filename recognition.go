@@ -69,6 +69,11 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 		a.voiceRecognitionError(chatID, userID, lang, status, err)
 		return
 	}
+	a.presentRecognizedTrack(ctx, chatID, userID, status, track, false)
+}
+
+func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, status *tgbotapi.Message, track recognizedTrack, forceChoices bool) {
+	lang := a.langOrDefault(userID)
 	label := html.EscapeString(track.Title)
 	if track.Artist != "" {
 		label = html.EscapeString(track.Artist) + " — " + label
@@ -91,13 +96,18 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 	if a.store != nil {
 		a.store.increment(a.ctx, "searches")
 	}
-	if len(candidates) > 0 && candidates[0].Match == "exact" && candidates[0].Confidence >= 85 {
+	if !forceChoices && !track.Uncertain && len(candidates) > 0 && candidates[0].Match == "exact" && candidates[0].Confidence >= 85 {
 		key, err := a.storeRecognizedCandidate(chatID, userID, candidates[0])
 		if err != nil {
 			a.voiceRecognitionError(chatID, userID, lang, status, err)
 			return
 		}
-		a.replaceStatusText(chatID, status, caption)
+		markup, err := a.recognitionRetryMarkup(chatID, userID, track, forceChoices, lang)
+		if err != nil {
+			a.voiceRecognitionError(chatID, userID, lang, status, err)
+			return
+		}
+		a.editRecognitionStatus(chatID, status, caption, markup)
 		a.downloadForActiveUser(userID, chatID, key, "mp3", "320", lang, nil)
 		return
 	}
@@ -120,8 +130,37 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 		data := "dl:mp3:320:" + key
 		markup.InlineKeyboard[i][0].CallbackData = &data
 	}
+	retryMarkup, err := a.recognitionRetryMarkup(chatID, userID, track, forceChoices, lang)
+	if err != nil {
+		a.voiceRecognitionError(chatID, userID, lang, status, err)
+		return
+	}
+	if retryMarkup != nil {
+		markup.InlineKeyboard = append(markup.InlineKeyboard, retryMarkup.InlineKeyboard...)
+	}
 	text := caption + "\n" + tr("recognition_choose", lang)
-	if status != nil {
+	a.editRecognitionStatus(chatID, status, text, markup)
+}
+
+func (a *app) recognitionRetryMarkup(chatID, userID int64, track recognizedTrack, forceChoices bool, lang string) (*tgbotapi.InlineKeyboardMarkup, error) {
+	// The first result can always be reopened as manual YouTube choices. On a
+	// manual page the button remains only while another Shazam alternative exists.
+	if forceChoices && len(track.Alternatives) == 0 {
+		return nil, nil
+	}
+	current := track
+	key, err := a.storeURL(pendingURL{ChatID: chatID, UserID: userID, Recognition: &current})
+	if err != nil {
+		return nil, err
+	}
+	markup := tgbotapi.NewInlineKeyboardMarkup(tgbotapi.NewInlineKeyboardRow(
+		tgbotapi.NewInlineKeyboardButtonData(tr("recognition_retry", lang), "recognition_retry:"+key),
+	))
+	return &markup, nil
+}
+
+func (a *app) editRecognitionStatus(chatID int64, status *tgbotapi.Message, text string, markup *tgbotapi.InlineKeyboardMarkup) {
+	if status != nil && markup != nil {
 		edit := tgbotapi.NewEditMessageTextAndMarkup(chatID, status.MessageID, text, *markup)
 		edit.ParseMode = "HTML"
 		if _, err := sendTelegram(a.bot, edit); err == nil {
@@ -129,6 +168,26 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 		}
 	}
 	a.sendText(chatID, text, "HTML", markup)
+}
+
+func (a *app) handleRecognitionRetry(callback *tgbotapi.CallbackQuery) {
+	if callback.Message == nil || callback.Message.Chat == nil {
+		return
+	}
+	chatID, userID := callback.Message.Chat.ID, callback.From.ID
+	pending, ok := a.popURL(strings.TrimPrefix(callback.Data, "recognition_retry:"), userID, chatID)
+	if !ok || pending.Recognition == nil {
+		return
+	}
+	track := *pending.Recognition
+	if len(track.Alternatives) > 0 {
+		next := track.Alternatives[0]
+		next.Alternatives = track.Alternatives[1:]
+		track = next
+	}
+	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	defer cancel()
+	a.presentRecognizedTrack(ctx, chatID, userID, callback.Message, track, true)
 }
 
 func (a *app) storeRecognizedCandidate(chatID, userID int64, candidate inlineCandidate) (string, error) {
