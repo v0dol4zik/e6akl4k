@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"unicode"
 )
@@ -35,16 +34,7 @@ func createZIP(path string, results []downloadResult, consume bool) (returnErr e
 		remaining[result.FilePath]++
 	}
 	for i, result := range results {
-		extension := filepath.Ext(result.FilePath)
-		name := result.Title
-		if name == "" {
-			name = filepath.Base(result.FilePath)
-			name = name[:len(name)-len(extension)]
-		}
-		if result.Artist != "" {
-			name = result.Artist + " - " + name
-		}
-		name = sanitizeArchiveName(name + extension)
+		name := downloadFileName(result)
 		baseName := name
 		for duplicate := 1; used[name]; duplicate++ {
 			name = fmt.Sprintf("%02d-%02d - %s", i+1, duplicate, baseName)

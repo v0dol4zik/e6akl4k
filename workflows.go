@@ -515,7 +515,7 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 		entry := cachedAudio{Key: urlKey, Title: result.Title, Artist: result.Artist, Duration: result.Duration, Format: format, Quality: quality, Size: info.Size(), Source: sourceHost(result.URL)}
 		if telegramAudioFormat(format) {
 			progress := newUploadBatchProgress(reporter, info.Size())
-			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, progressFile{path: result.FilePath, progress: progress})
+			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, uploadFileForResult(result, progress))
 			audio.Title, audio.Performer = result.Title, result.Artist
 			uploadStarted := time.Now()
 			sent, sendErr := sendTelegram(a.bot, audio)
@@ -526,7 +526,7 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 			entry.FileID, entry.MediaType = sent.Audio.FileID, "audio"
 		} else {
 			progress := newUploadBatchProgress(reporter, info.Size())
-			document := tgbotapi.NewDocument(a.cfg.CacheChatID, progressFile{path: result.FilePath, progress: progress})
+			document := tgbotapi.NewDocument(a.cfg.CacheChatID, uploadFileForResult(result, progress))
 			uploadStarted := time.Now()
 			sent, sendErr := sendTelegram(a.bot, document)
 			logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), sendErr == nil && sent.Document != nil, "mode", "multipart", "format", format)
