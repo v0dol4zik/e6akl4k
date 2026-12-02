@@ -13,7 +13,7 @@ func TestYandexTransientNetworkFailure(t *testing.T) {
 		"connection reset by peer",
 		"temporary network failure",
 		"TLS/SSL connection has been closed (EOF)",
-		"TLS/SSL connection has been closed (EOF)",
+		"Yandex Music: request signature rejected (403 not-allowed)",
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -5,10 +5,9 @@ import (
 	"strings"
 )
 
-// yandexTransientNetworkFailure recognises the relay-side TLS and connection
-// errors that occur intermittently, especially during Yandex's POST /tracks
-// metadata request. yt-dlp already retries inside the extractor, but a full
-// process restart obtains a fresh SOCKS connection.
+// yandexTransientNetworkFailure recognises relay-side TLS/connection errors
+// and Yandex's intermittent signature rejection. yt-dlp already retries inside
+// the extractor, but a full process restart obtains a fresh SOCKS connection.
 func yandexTransientNetworkFailure(args []string, stderr string, ctx context.Context) bool {
 	return ctx != nil && ctx.Err() == nil && yandexMusicArgsTarget(args) && yandexTransientMessage(stderr)
 }
@@ -23,5 +22,6 @@ func yandexTransientMessage(stderr string) bool {
 		strings.Contains(low, "ssl connection has been closed") ||
 		strings.Contains(low, "temporarily unavailable") ||
 		strings.Contains(low, "temporary network failure") ||
-		strings.Contains(low, "connection timed out")
+		strings.Contains(low, "connection timed out") ||
+		strings.Contains(low, "request signature rejected")
 }
