@@ -216,8 +216,11 @@ func (a *app) voiceRecognitionError(chatID, userID int64, lang string, status *t
 	default:
 		if errors.Is(err, errRecognitionUnavailable) {
 			key = "recognition_unavailable"
+		} else if errors.Is(err, errRecognitionTransient) {
+			key = "recognition_transient"
+		} else {
+			a.reportError(errorReport{Stage: "recognition", ChatID: chatID, UserID: userID, Error: err.Error()})
 		}
-		a.reportError(errorReport{Stage: "recognition", ChatID: chatID, UserID: userID, Error: err.Error()})
 	}
 	a.replaceStatusText(chatID, status, tr(key, lang))
 }

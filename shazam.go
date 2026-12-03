@@ -17,6 +17,7 @@ import (
 var (
 	errMusicNotRecognized     = errors.New("music was not recognized")
 	errRecognitionUnavailable = errors.New("music recognition dependencies are unavailable")
+	errRecognitionTransient   = errors.New("music recognition service is temporarily unavailable")
 	errRecognitionFailed      = errors.New("music recognition service failed")
 	errInvalidVoiceAudio      = errors.New("voice audio cannot be decoded")
 )
@@ -136,6 +137,10 @@ func (r *shazamRecognizer) recognizeSegment(ctx context.Context, path string) (r
 		return recognizedTrack{}, errMusicNotRecognized
 	case "unavailable":
 		return recognizedTrack{}, errRecognitionUnavailable
+	case "transient":
+		return recognizedTrack{}, errRecognitionTransient
+	case "invalid_audio":
+		return recognizedTrack{}, errInvalidVoiceAudio
 	case "timeout":
 		return recognizedTrack{}, context.DeadlineExceeded
 	case "ok":

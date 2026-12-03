@@ -99,6 +99,8 @@ fixture = json.loads(sys.argv[2])
 class Retry:
     def __init__(self, **kwargs):
         assert kwargs["attempts"] == 2
+class RateLimited(Exception):
+    pass
 class HTTPClient:
     def __init__(self, retry_options):
         assert isinstance(retry_options, Retry)
@@ -124,6 +126,8 @@ class Shazam:
                 raise ImportError("missing library")
             if error == "timeout":
                 raise TimeoutError("provider timeout")
+            if error == "rate":
+                raise RateLimited("429")
             raise RuntimeError("https://provider.test/?token=secret recording.wav")
         return fixture
     async def close(self):
@@ -146,6 +150,7 @@ assert builtins.last_shazam.closed
 		{"provider failure", `{"fixture_error":"error"}`, "error"},
 		{"missing dependency", `{"fixture_error":"import"}`, "unavailable"},
 		{"deadline", `{"fixture_error":"timeout"}`, "timeout"},
+		{"rate limited", `{"fixture_error":"rate"}`, "transient"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

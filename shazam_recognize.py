@@ -5,6 +5,23 @@ import json
 import sys
 
 
+def exception_status(error):
+    """Map provider failures to stable, non-sensitive statuses for the Go caller."""
+    name = type(error).__name__
+    module = type(error).__module__
+    if name in {"RateLimited", "TooManyRequests"}:
+        return "transient"
+    if name in {
+        "BadResponseStatus", "BadContentType", "FailedDecodeJson",
+        "ClientConnectionError", "ClientConnectorError", "ServerTimeoutError",
+        "ServerDisconnectedError", "TimeoutError", "TimeoutErrorOSError",
+    } or module.startswith("aiohttp"):
+        return "transient"
+    if name in {"DecodeError", "InvalidData", "UnsupportedAudioFormat"}:
+        return "invalid_audio"
+    return "error"
+
+
 async def recognize(path, timeout_seconds):
     from aiohttp_retry import ExponentialRetry
     from shazamio import HTTPClient, Shazam
@@ -56,11 +73,11 @@ def main():
         result = asyncio.run(recognize(sys.argv[1], timeout_seconds))
     except ImportError:
         result = {"status": "unavailable"}
-    except TimeoutError:
+    except (TimeoutError, asyncio.TimeoutError):
         result = {"status": "timeout"}
-    except Exception:
+    except Exception as error:
         # Paths, signed URLs and provider responses must never enter bot messages or logs.
-        result = {"status": "error"}
+        result = {"status": exception_status(error)}
     print(json.dumps(result, ensure_ascii=False))
 
 

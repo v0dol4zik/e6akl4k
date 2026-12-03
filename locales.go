@@ -94,6 +94,7 @@ var texts = map[string]map[string]string{
 	"recognition_invalid_audio": {"ru": "не удалось прочитать аудио. попробуй записать новое голосовое с музыкой.", "en": "couldn't read the audio. try recording a new voice message with music."},
 	"recognition_timeout":       {"ru": "распознавание заняло слишком долго. попробуй отправить запись ещё раз чуть позже.", "en": "recognition took too long. try sending the recording again a little later."},
 	"recognition_unavailable":   {"ru": "распознавание музыки пока недоступно. попробуй позже или отправь исполнителя и название текстом.", "en": "music recognition is currently unavailable. try later or send the artist and title as text."},
+	"recognition_transient":     {"ru": "сервис распознавания временно не ответил. попробуй отправить запись ещё раз через минуту.", "en": "the recognition service did not respond in time. try sending the recording again in a minute."},
 	"recognition_error":         {"ru": "не удалось завершить распознавание и поиск. попробуй ещё раз чуть позже.", "en": "couldn't complete recognition and search. try again a little later."},
 	"nothing_found":             {"ru": "ничего не найдено.", "en": "nothing found."},
 	"search_results":            {"ru": "<b>результаты поиска</b>\nвыбери нужный трек. после этого можно будет выбрать формат и качество:", "en": "<b>search results</b>\nchoose the right track. you can select its format and quality next:"},
