@@ -102,14 +102,21 @@ class Retry:
 class HTTPClient:
     def __init__(self, retry_options):
         assert isinstance(retry_options, Retry)
+        self.closed = False
     async def request(self, method, url, **kwargs):
         assert kwargs["raise_for_status"] is True
+    async def close(self):
+        self.closed = True
 class Shazam:
     def __init__(self, http_client):
         assert isinstance(http_client, HTTPClient)
         self.http_client = http_client
-    async def recognize(self, path):
+        self.closed = False
+        import builtins
+        builtins.last_shazam = self
+    async def recognize(self, path, max_skew=None):
         assert path == "sample.wav"
+        assert max_skew == 1e-3
         await self.http_client.request("POST", "https://shazam.test")
         if isinstance(fixture, dict) and "fixture_error" in fixture:
             error = fixture["fixture_error"]
@@ -119,11 +126,15 @@ class Shazam:
                 raise TimeoutError("provider timeout")
             raise RuntimeError("https://provider.test/?token=secret recording.wav")
         return fixture
+    async def close(self):
+        self.closed = True
 sys.modules["shazamio"] = types.SimpleNamespace(Shazam=Shazam, HTTPClient=HTTPClient)
 sys.modules["aiohttp_retry"] = types.SimpleNamespace(ExponentialRetry=Retry)
 script = sys.argv[1]
 sys.argv = ["recognizer", "sample.wav"]
 exec(script, {"__name__": "__main__"})
+import builtins
+assert builtins.last_shazam.closed
 `
 	for _, tt := range []struct {
 		name, fixture, status string
@@ -164,7 +175,7 @@ func TestShazamHelperRejectsUnsupportedPythonBeforeImport(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	stub := "import asyncio, sys; sys.version_info = (3, 14, 0); exec(sys.argv[1], {'__name__': '__main__'})"
+	stub := "import asyncio, sys; sys.version_info = (3, 16, 0); exec(sys.argv[1], {'__name__': '__main__'})"
 	output, err := runRecognitionCommand(ctx, python, "-c", stub, shazamScript)
 	if err != nil || strings.TrimSpace(string(output)) != `{"status": "unavailable"}` {
 		t.Fatalf("unsupported Python did not produce an unavailable result: %s err=%v", output, err)

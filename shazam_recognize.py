@@ -18,9 +18,17 @@ async def recognize(path, timeout_seconds):
     client = RecognitionHTTPClient(
         retry_options=ExponentialRetry(attempts=2, max_timeout=2, statuses={429, 500, 502, 503, 504})
     )
-    result = await asyncio.wait_for(
-        Shazam(http_client=client).recognize(path), timeout=timeout_seconds
-    )
+    shazam = Shazam(http_client=client)
+    try:
+        # max_skew turns answers whose first match is skewed in time or frequency
+        # into a no-match. It filters wrong guesses, but also rejects sped up,
+        # slowed or pitch-shifted audio, which is why the Go caller retries windows.
+        result = await asyncio.wait_for(
+            shazam.recognize(path, max_skew=1e-3), timeout=timeout_seconds
+        )
+    finally:
+        await shazam.close()
+        await client.close()
     if not isinstance(result, dict):
         return {"status": "error"}
     track = result.get("track")
@@ -34,8 +42,8 @@ async def recognize(path, timeout_seconds):
 
 
 def main():
-    # shazamio-core 1.1.2 can crash on import under Python 3.14.
-    if not (3, 10) <= sys.version_info[:2] < (3, 14):
+    # shazamio 0.9.0 supports Python 3.10 through 3.15.
+    if not (3, 10) <= sys.version_info[:2] < (3, 16):
         print(json.dumps({"status": "unavailable"}))
         return
     try:

@@ -164,7 +164,7 @@ Every notice carries a button that mutes further notices; users can also switch 
 
 Send a private voice message with 5–20 seconds of music playing. The bot accepts recordings of 3–60 seconds up to 2 MiB, identifies the artist and title through Shazam, and searches YouTube for the full song. A confident match is sent automatically as MP3 320 regardless of `/settings`; uncertain versions get selection buttons that also download MP3 320. Speech, silence, or a song outside Shazam's catalog may not produce a match. Forwarded audio files still use their tags for title search.
 
-The Docker image includes a separate Python 3.11 environment with `shazamio`. For a native installation, use Python 3.10–3.13 and `ffmpeg` (the native recognition library is not compatible with Python 3.14):
+The Docker image includes a separate Python 3.11 environment with `shazamio` 0.9.0. For a native installation, use Python 3.10–3.15 and `ffmpeg`; the current ShazamIO core decodes the normalized 12-second sample itself.
 
 ```bash
 python3.11 -m venv /path/to/shazam-venv
