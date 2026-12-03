@@ -20,6 +20,7 @@ func TestClassifyErrorReport(t *testing.T) {
 		{"ERROR: [soundcloud] 1374485104: This video is DRM protected", errorClassExpected},
 		{humanizeError("ERROR: [soundcloud] 1374485104: This video is DRM protected"), errorClassExpected},
 		{errNothingFound.Error(), errorClassExpected},
+		{vkMusicErrorMessage("unavailable"), errorClassExpected},
 		{"[1/3] Video unavailable\n[2/3] Private video\n… +1", errorClassExpected},
 		{"WARNING: something odd\nERROR: [youtube] abc: Video unavailable", errorClassExpected},
 		{"ERROR: [youtube] abc: Video unavailable. This content isn't available, try again later", errorClassReal},
