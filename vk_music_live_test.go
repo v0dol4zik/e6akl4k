@@ -38,6 +38,10 @@ func TestVKMusicLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	proxy, err := envProxyURL("VK_PROXY")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Read the limit the way the bot does: a local Bot API server raises MAX_FILE_SIZE, and the
 	// package default alone would reject long tracks that production delivers.
 	limit := maxFileSize
@@ -49,7 +53,7 @@ func TestVKMusicLive(t *testing.T) {
 		limit = cfg.MaxFileSize
 	}
 	t.Logf("live VK verification with max_file_size=%d (%.0f MiB)", limit, float64(limit)/(1024*1024))
-	d := &downloader{bin: bin, ffmpegBin: ffmpeg, downloadDir: t.TempDir(), vkCookiesFile: os.Getenv("VK_COOKIES_FILE"), maxFileSize: limit}
+	d := &downloader{bin: bin, ffmpegBin: ffmpeg, downloadDir: t.TempDir(), vkCookiesFile: os.Getenv("VK_COOKIES_FILE"), vkProxy: proxy, maxFileSize: limit}
 	for i, raw := range inputs.Tracks {
 		t.Run(strconv.Itoa(i+1), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -101,6 +105,11 @@ func TestVKMusicLiveAlbum(t *testing.T) {
 		vkCookiesFile: os.Getenv("VK_COOKIES_FILE"),
 		probeCache:    newProbeJSONCache(),
 	}
+	proxy, err := envProxyURL("VK_PROXY")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.vkProxy = proxy
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	preview, err := d.preview(ctx, rawURL)

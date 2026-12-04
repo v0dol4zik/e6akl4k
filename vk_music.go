@@ -245,7 +245,11 @@ func (d *downloader) vkMusicExtractorArgs(args []string) ([]string, func(), erro
 		cleanup()
 		return nil, func() {}, err
 	}
-	return argsBeforeSeparator(args, "--plugin-dirs", dir, "--sleep-requests", "2", "--concurrent-fragments", "1"), cleanup, nil
+	options := []string{"--plugin-dirs", dir, "--sleep-requests", "2", "--concurrent-fragments", "1"}
+	if d.vkProxy != nil {
+		options = append(options, "--proxy", d.vkProxy.String())
+	}
+	return argsBeforeSeparator(args, options...), cleanup, nil
 }
 
 func (d *downloader) sourceExtractorArgs(args []string) ([]string, func(), error) {

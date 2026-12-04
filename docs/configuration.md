@@ -22,6 +22,7 @@ chmod 600 .env
 | `TELEGRAM_API_URL` | empty | Base URL of a local Telegram Bot API server, such as `http://telegram-bot-api:8081`. Empty means the cloud Bot API. See [Files over 50 MB](#files-over-50-mb). |
 | `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
 | `YANDEX_PROXY` | empty | `socks5h://`, `socks5://`, `http://`, or `https://` proxy for Yandex Music site and API requests only. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
+| `VK_PROXY` | empty | Optional `socks5h://`, `socks5://`, `http://`, or `https://` proxy for VK Music requests only. Credentials are supported but never logged. Empty keeps direct VK connections. |
 | `YANDEX_COOKIES_FILE` | empty | Netscape-format Yandex Music cookies used only for Yandex Music links. The file must contain a valid `Session_id` cookie; the bot reads and isolates only Yandex domains. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
 | `ADMIN_IDS` | empty | Comma-separated immutable owner IDs. Owners manage dynamic admins; all admins can use moderation, `/perf`, and redacted `/log`. |
 | `DOWNLOAD_DIR` | `downloads` | Temporary download directory. |

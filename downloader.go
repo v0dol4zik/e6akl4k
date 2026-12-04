@@ -251,6 +251,7 @@ type downloader struct {
 	vkCookiesFile      string
 	yandexCookiesFile  string
 	yandexProxy        *url.URL
+	vkProxy            *url.URL
 	vkGate             vkMusicGate
 	maxFileSize        int64
 	maxPlaylistTracks  int

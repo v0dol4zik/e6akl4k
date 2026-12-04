@@ -19,6 +19,7 @@ type config struct {
 	LastfmAPIKey         string
 	ShazamPython         string
 	YandexProxy          *url.URL
+	VKProxy              *url.URL
 	TelegramAPIURL       string
 	TelegramFileDir      string
 	HTTPAddr             string
@@ -190,6 +191,9 @@ func loadConfig() (config, error) {
 	}
 	cfg.LastfmAPIKey = strings.TrimSpace(os.Getenv("LASTFM_API_KEY"))
 	if cfg.YandexProxy, err = envProxyURL("YANDEX_PROXY"); err != nil {
+		return config{}, err
+	}
+	if cfg.VKProxy, err = envProxyURL("VK_PROXY"); err != nil {
 		return config{}, err
 	}
 	databaseDefault := filepath.Join(envString("XDG_DATA_HOME", cfg.DownloadDir), "musicbot.db")
