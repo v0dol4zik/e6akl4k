@@ -3,12 +3,39 @@ package main
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestVKMusicExtractorArgsUseDedicatedProxy(t *testing.T) {
+	d := &downloader{downloadDir: t.TempDir()}
+	proxy, err := url.Parse("socks5h://vk-relay:1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.vkProxy = proxy
+	args, cleanup, err := d.vkMusicExtractorArgs([]string{"--", "https://vk.ru/audio123_456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	joined := strings.Join(args, " ")
+	if !strings.Contains(joined, "--proxy socks5h://vk-relay:1080") {
+		t.Fatalf("VK proxy was not passed to yt-dlp: %v", args)
+	}
+	plain, plainCleanup, err := (&downloader{downloadDir: t.TempDir()}).vkMusicExtractorArgs([]string{"--", "https://vk.ru/audio123_456"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainCleanup()
+	if strings.Contains(strings.Join(plain, " "), "--proxy") {
+		t.Fatal("unconfigured VK proxy must not leak into yt-dlp arguments")
+	}
+}
 
 func TestVKMusicLinks(t *testing.T) {
 	canonical := "https://vk.ru/audio123_456_shared-key"

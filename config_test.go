@@ -154,6 +154,16 @@ func TestLoadConfigYandexProxy(t *testing.T) {
 	}
 }
 
+func TestLoadConfigVKProxy(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "token")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("VK_PROXY", " socks5h://vk-relay:1080 ")
+	cfg, err := loadConfig()
+	if err != nil || cfg.VKProxy == nil || cfg.VKProxy.String() != "socks5h://vk-relay:1080" {
+		t.Fatalf("proxy=%v err=%v", cfg.VKProxy, err)
+	}
+}
+
 func TestLoadConfigTelegramAPIURL(t *testing.T) {
 	t.Setenv("BOT_TOKEN", "token")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
