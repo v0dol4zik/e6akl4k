@@ -63,17 +63,28 @@ class _VKMusicBaseIE(InfoExtractor):
             return None
         return raw
 
-    def _probe_media_ext(self, media_url):
-        """Ask the media server for its content type when the URL has no filename extension."""
-        import urllib.request
-        request = urllib.request.Request(
-            media_url, headers={"User-Agent": self._MOBILE_UA, "Referer": self._origin + "/"})
-        try:
-            with urllib.request.urlopen(request, timeout=15) as response:
-                content_type = (response.headers.get("Content-Type") or "")
-        except Exception:
+    def _probe_media_ext(self, media_url, media_id):
+        """Read CDN response headers using the same networking route as extraction."""
+        from yt_dlp.networking import Request
+        if not self._safe_url(media_url, self._MEDIA_DOMAINS):
             return ""
-        return self._AUDIO_CONTENT_TYPES.get(content_type.split(";", 1)[0].strip().lower(), "")
+        headers = {"User-Agent": self._MOBILE_UA, "Referer": self._origin + "/"}
+        # Some signed URLs are GET-only. Use a one-byte range and never read
+        # the body; even if the CDN ignores Range, closing keeps this a probe.
+        response = self._request_webpage(
+            Request(media_url, headers={**headers, "Range": "bytes=0-0"},
+                    extensions={"timeout": 8}),
+            media_id, note="Checking VK audio format", fatal=False, errnote=False,
+        )
+        if not response:
+            return ""
+        try:
+            if not self._safe_url(response.url, self._MEDIA_DOMAINS):
+                self._fail("unsafe_url")
+            content_type = response.headers.get("Content-Type") or ""
+            return self._AUDIO_CONTENT_TYPES.get(content_type.split(";", 1)[0].strip().lower(), "")
+        finally:
+            response.close()
 
     def _bootstrap(self, media_id):
         self._origin = "https://m.vk.ru"
@@ -169,10 +180,15 @@ class _VKMusicBaseIE(InfoExtractor):
         page = f"https://vk.ru/audio{source_id}" + (f"_{access}" if access else "")
         thumb = row.get("thumb") or (row.get("album") or {}).get("thumb") or {}
         thumbnail = None
+        small_thumbnail = None
         if isinstance(thumb, dict):
             for size in (1200, 600, 300, 270, 135, 68, 34):
                 thumbnail = self._safe_url(thumb.get(f"photo_{size}"), self._IMAGE_DOMAINS)
                 if thumbnail:
+                    break
+            for size in (300, 270, 600, 135, 68):
+                small_thumbnail = self._safe_url(thumb.get(f"photo_{size}"), self._IMAGE_DOMAINS)
+                if small_thumbnail:
                     break
         return {
             "id": source_id,
@@ -182,6 +198,7 @@ class _VKMusicBaseIE(InfoExtractor):
             "uploader": artist,
             "duration": duration,
             "thumbnail": thumbnail,
+            "small_thumbnail": small_thumbnail,
             "webpage_url": page,
         }
 
@@ -202,7 +219,7 @@ class _VKMusicBaseIE(InfoExtractor):
         ext = name.rsplit(".", 1)[1].lower() if "." in name else ""
         if not ext:
             # CDN URLs without a filename extension: the media server knows the container.
-            ext = self._probe_media_ext(media_url)
+            ext = self._probe_media_ext(media_url, result["id"])
         if ext == "m3u8":
             formats = self._extract_m3u8_formats(
                 media_url, result["id"], ext="m4a", m3u8_id="hls",

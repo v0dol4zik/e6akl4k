@@ -93,6 +93,7 @@ type mediaInfo struct {
 	WebpageURL     string  `json:"webpage_url"`
 	URL            string  `json:"url"`
 	Thumbnail      string  `json:"thumbnail"`
+	SmallThumbnail string  `json:"small_thumbnail"`
 	IsLive         bool    `json:"is_live"`
 	LiveStatus     string  `json:"live_status"`
 	PlaylistIndex  int     `json:"playlist_index"`
@@ -244,19 +245,22 @@ func (m *mediaInfo) pageURL() string {
 }
 
 type downloader struct {
-	bin                string
-	ffmpegBin          string
-	downloadDir        string
-	cookiesFile        string
-	vkCookiesFile      string
-	yandexCookiesFile  string
-	yandexProxy        *url.URL
-	vkProxy            *url.URL
-	vkGate             vkMusicGate
-	maxFileSize        int64
-	maxPlaylistTracks  int
-	ytdlpSleepRequests int
-	ytdlpFragments     int
+	bin                 string
+	ffmpegBin           string
+	downloadDir         string
+	cookiesFile         string
+	vkCookiesFile       string
+	yandexCookiesFile   string
+	yandexProxy         *url.URL
+	yandexFallbackProxy *url.URL
+	yandexSingleProxy   *url.URL
+	vkProxy             *url.URL
+	vkSingleSleepMS     int
+	vkGate              vkMusicGate
+	maxFileSize         int64
+	maxPlaylistTracks   int
+	ytdlpSleepRequests  int
+	ytdlpFragments      int
 	// youtubeClients and youtubeCookieClients pin the player clients of the anonymous and the
 	// signed-in YouTube download; empty keeps yt-dlp's defaults.
 	youtubeClients       string
@@ -451,6 +455,11 @@ func previewCanSkipProbe(rawURL string, preview mediaPreview) bool {
 		info.IsLive || (info.LiveStatus != "" && info.LiveStatus != "not_live" && info.LiveStatus != "was_live") {
 		return false
 	}
+	if id := yandexSingleTrackID(rawURL); id != "" {
+		extractor := firstNonEmpty(info.Extractor, info.ExtractorKey)
+		return yandexSingleTrackID(preview.URL) == id && info.ID == id && preview.SourceID == id &&
+			strings.EqualFold(extractor, "yandexmusic:track") && strings.EqualFold(preview.Extractor, "yandexmusic:track")
+	}
 	if target, ok := parseVKMusicURL(rawURL); ok && !target.Playlist {
 		previous, previousOK := parseVKMusicURL(preview.URL)
 		return previousOK && previous == target && strings.EqualFold(preview.Extractor, "vk_music") &&
@@ -595,6 +604,10 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		return results, nil
 	}
 
+	var vkCover <-chan []byte
+	if !isPlaylist && sourceAlreadyMp3(url, format) {
+		vkCover = fetchVKCoverAsync(ctx, firstNonEmpty(info.SmallThumbnail, info.Thumbnail))
+	}
 	manifest := filepath.Join(sessionDir, "manifest.jsonl")
 	downloadErrors, runErr := d.runDownload(ctx, url, format, quality, sessionDir, manifest, selected, isPlaylist, progress, len(selected))
 	if ctx.Err() != nil {
@@ -659,6 +672,8 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 				_ = os.Remove(path)
 				results[resultIndex].FilePath = ""
 				results[resultIndex].Error = err.Error()
+			} else if vkCover != nil {
+				d.attachReadyVKCover(ctx, path, vkCover)
 			}
 		}
 		if yandexMusicLink(url) {
@@ -747,16 +762,21 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			"--print", "before_dl:"+mediaEventPrefix+"transfer",
 			"--print", "after_move:"+mediaEventPrefix+"complete",
 			"--sleep-interval", "0",
-			"--max-sleep-interval", "3",
 			"--paths", sessionDir,
 			"--output", "%(autonumber)06d_%(id)s.%(ext)s",
 			"--embed-metadata",
-			"--embed-thumbnail",
-			"--convert-thumbnails", "jpg",
 			"--force-overwrites",
 			"--print-to-file", template, manifest,
 			"--print-to-file", "before_dl:%(playlist_index)s", progressFile,
 		)
+		vkTarget, vk := parseVKMusicURL(url)
+		vkSingle := !playlist && vk && !vkTarget.Playlist
+		if !vkSingle {
+			args = append(args, "--max-sleep-interval", "3")
+		}
+		if !vkSingle || !sourceAlreadyMp3(url, format) {
+			args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
+		}
 		if sourceAlreadyMp3(url, format) {
 			// VK single tracks arrive as ready mp3 files from the extractor: skipping
 			// --extract-audio saves a full LAME re-encode of the same audio.
@@ -780,15 +800,18 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		}
 		return append(args, "--", url)
 	}
+	if !playlist && yandexSingleTrackID(url) != "" {
+		return d.runYandexSingleDownload(ctx, started, url, format, quality, sessionDir, manifest, selected, progress, total, argsFor)
+	}
 	// A fresh probe dump of a single non-YouTube track lets the download skip the
 	// network resolve entirely; the attempt falls back to the normal flow on any error.
 	if !playlist && !argsHaveYouTubeTarget([]string{"--", url}) {
 		if raw := d.freshProbeJSON(url); len(raw) > 0 {
 			if fastStderr, fastErr := d.runProbeJSONDownload(ctx, raw, url, argsFor, sessionDir, manifest, selected, playlist, progress, total); fastErr == nil && probeJSONDownloaded(manifest) {
-				logMediaStageContext(ctx, "source_download", sourceHost(url), time.Now(), regularFilesSize(sessionDir), true, "format", format, "quality", quality, "probe_json", "hit")
+				logMediaStageContext(ctx, "source_download", sourceHost(url), started, regularFilesSize(sessionDir), true, "format", format, "quality", quality, "probe_json", "hit")
 				return fastStderr, nil
 			} else if fastErr != nil {
-				log.Printf("Загрузка из probe json не удалась, повторяю обычным путём: %v", fastErr)
+				log.Printf("Загрузка из probe json не удалась, обновляю источник: %v", fastErr)
 			}
 			// Whatever the fast pass left in the session is stale: start the normal run clean.
 			for _, path := range regularFilePaths(sessionDir) {
@@ -830,6 +853,9 @@ func (d *downloader) runWithProgress(ctx context.Context, args []string, manifes
 		return nil, "", err
 	}
 	defer clearExtractor()
+	if route, ok := ctx.Value(yandexDownloadRouteKey{}).(yandexDownloadRoute); ok && yandexMusicArgsTarget(args) {
+		args = argsBeforeSeparator(args, "--proxy", route.proxy, "--socket-timeout", "12", "--retries", "0", "--extractor-retries", "0")
+	}
 	cookies, cleanup, err := d.isolatedCookiesForArgs(args)
 	if err != nil {
 		return nil, "", err
@@ -979,6 +1005,9 @@ func youtubeSignInRequired(stderr string) bool {
 }
 
 func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, manifest string, progress downloadProgress, total int) ([]byte, string, error) {
+	route, _ := ctx.Value(yandexDownloadRouteKey{}).(yandexDownloadRoute)
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	cmd := exec.CommandContext(ctx, d.bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -990,6 +1019,19 @@ func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, man
 	cmd.WaitDelay = 5 * time.Second
 	stdout := &limitedBuffer{limit: 64 * 1024}
 	events := newDownloadEvents(ctx, args)
+	if route.source != "" {
+		events.source = route.source
+	}
+	vkRoute, _ := ctx.Value(vkCachedURLKey{}).(vkCachedRoute)
+	if vkRoute.rawURL != "" {
+		events.source = sourceHost(vkRoute.rawURL)
+	}
+	if vkRoute.guard {
+		events.watchSlowTransfer(ctx, cancel, 7*time.Second, 12*time.Second, 256*1024, errVKSlowTransfer)
+	}
+	if route.guard {
+		events.watchSlowTransfer(ctx, cancel, 12*time.Second, 25*time.Second, 128*1024, errYandexSlowTransfer)
+	}
 	stdoutEvents, stderrEvents := events.stream(), events.stream()
 	stderr := &limitedBuffer{limit: 256 * 1024}
 	cmd.Stdout = io.MultiWriter(stdout, stdoutEvents)
@@ -1019,6 +1061,9 @@ func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, man
 		}()
 	}
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		err = context.Cause(ctx)
+	}
 	stdoutEvents.close()
 	stderrEvents.close()
 	events.close(err == nil)
@@ -1028,11 +1073,19 @@ func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, man
 		progress(completed, total)
 	}
 	if ctx.Err() != nil {
-		err = ctx.Err()
+		err = context.Cause(ctx)
 	}
-	message, err := vkMusicProcessError(args, stderr.String(), err)
+	classifyArgs := args
+	if vkRoute.rawURL != "" {
+		classifyArgs = []string{"--", vkRoute.rawURL}
+	}
+	message, err := vkMusicProcessError(classifyArgs, stderr.String(), err)
 	if err != nil {
-		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+		if yandexMusicHost(events.source) {
+			log.Printf("yt-dlp: ошибка загрузки Яндекс Музыки (%T)", err)
+		} else {
+			log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+		}
 	}
 	return []byte(stdout.String()), message, err
 }

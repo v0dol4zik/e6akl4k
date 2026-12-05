@@ -19,7 +19,10 @@ type config struct {
 	LastfmAPIKey         string
 	ShazamPython         string
 	YandexProxy          *url.URL
+	YandexFallbackProxy  *url.URL
+	YandexSingleProxy    *url.URL
 	VKProxy              *url.URL
+	VKSingleSleepMS      int
 	TelegramAPIURL       string
 	TelegramFileDir      string
 	HTTPAddr             string
@@ -193,7 +196,16 @@ func loadConfig() (config, error) {
 	if cfg.YandexProxy, err = envProxyURL("YANDEX_PROXY"); err != nil {
 		return config{}, err
 	}
+	if cfg.YandexSingleProxy, err = envProxyURL("YANDEX_SINGLE_PROXY"); err != nil {
+		return config{}, err
+	}
+	if cfg.YandexFallbackProxy, err = envProxyURL("YANDEX_FALLBACK_PROXY"); err != nil {
+		return config{}, err
+	}
 	if cfg.VKProxy, err = envProxyURL("VK_PROXY"); err != nil {
+		return config{}, err
+	}
+	if cfg.VKSingleSleepMS, err = vkSingleSleepConfig(); err != nil {
 		return config{}, err
 	}
 	databaseDefault := filepath.Join(envString("XDG_DATA_HOME", cfg.DownloadDir), "musicbot.db")
@@ -322,4 +334,16 @@ func strictIDSet(key, value string) (map[int64]bool, error) {
 		result[id] = true
 	}
 	return result, nil
+}
+
+func vkSingleSleepConfig() (int, error) {
+	s := strings.TrimSpace(os.Getenv("VK_SINGLE_SLEEP_MS"))
+	if s == "" {
+		return 2000, nil
+	}
+	ms, err := strconv.Atoi(s)
+	if err != nil || ms < 500 || ms > 2000 {
+		return 0, fmt.Errorf("VK_SINGLE_SLEEP_MS должен быть от 500 до 2000")
+	}
+	return ms, nil
 }

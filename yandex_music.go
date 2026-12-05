@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -37,6 +38,20 @@ func yandexMusicLink(rawURL string) bool {
 		return false
 	}
 	return yandexMusicHost(parsed.Hostname())
+}
+
+var yandexSingleTrackPath = regexp.MustCompile(`^/(?:album/[0-9]+/)?track/([0-9]+)$`)
+
+func yandexSingleTrackID(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil ||
+		!strings.HasPrefix(strings.ToLower(u.Hostname()), "music.yandex.") || !yandexMusicHost(u.Hostname()) {
+		return ""
+	}
+	if m := yandexSingleTrackPath.FindStringSubmatch(u.EscapedPath()); len(m) == 2 {
+		return m[1]
+	}
+	return ""
 }
 
 // yandexMusicCookieDomain keeps only cookies that can participate in a Yandex Music session.
@@ -122,8 +137,13 @@ func (d *downloader) yandexMusicExtractorArgs(args []string) ([]string, func(), 
 
 	options := []string{"--plugin-dirs", dir}
 	options = append(options, "--socket-timeout", "30", "--retries", "5", "--extractor-retries", "5")
-	if d.yandexProxy != nil {
-		options = append(options, "--proxy", d.yandexProxy.String())
+	for i, arg := range args {
+		if arg == "--" && i+1 < len(args) {
+			if proxy := d.yandexProxyFor(args[i+1]); proxy != nil {
+				options = append(options, "--proxy", proxy.String())
+			}
+			break
+		}
 	}
 	return argsBeforeSeparator(args, options...), cleanup, nil
 }
@@ -143,4 +163,11 @@ func (d *downloader) verifyYandexMusicAudio(ctx context.Context, path string, ex
 		return errors.New("Яндекс Музыка отдала только фрагмент трека. Администратору нужно подключить действующую сессию Яндекс Музыки")
 	}
 	return nil
+}
+
+func (d *downloader) yandexProxyFor(rawURL string) *url.URL {
+	if d.yandexSingleProxy != nil && yandexSingleTrackID(rawURL) != "" {
+		return d.yandexSingleProxy
+	}
+	return d.yandexProxy
 }

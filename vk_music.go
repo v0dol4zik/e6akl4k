@@ -228,7 +228,8 @@ func (d *downloader) isolatedCookiesForArgs(args []string) (string, func(), erro
 }
 
 func (d *downloader) vkMusicExtractorArgs(args []string) ([]string, func(), error) {
-	if _, ok := vkMusicArgsTarget(args); !ok {
+	target, ok := vkMusicArgsTarget(args)
+	if !ok {
 		return args, func() {}, nil
 	}
 	dir, err := os.MkdirTemp(d.downloadDir, ".vk-music-extractor-*")
@@ -245,7 +246,11 @@ func (d *downloader) vkMusicExtractorArgs(args []string) ([]string, func(), erro
 		cleanup()
 		return nil, func() {}, err
 	}
-	options := []string{"--plugin-dirs", dir, "--sleep-requests", "2", "--concurrent-fragments", "1"}
+	pause := "2"
+	if !target.Playlist && d.vkSingleSleepMS >= 500 && d.vkSingleSleepMS <= 2000 {
+		pause = strconv.FormatFloat(float64(d.vkSingleSleepMS)/1000, 'f', -1, 64)
+	}
+	options := []string{"--plugin-dirs", dir, "--sleep-requests", pause, "--concurrent-fragments", "1"}
 	if d.vkProxy != nil {
 		options = append(options, "--proxy", d.vkProxy.String())
 	}

@@ -21,8 +21,11 @@ chmod 600 .env
 | `SHAZAM_PYTHON` | `python3` (Docker: `/opt/shazam/bin/python`) | Python interpreter with `requirements-shazam.txt` installed for voice-message music recognition. No Shazam API key is needed. |
 | `TELEGRAM_API_URL` | empty | Base URL of a local Telegram Bot API server, such as `http://telegram-bot-api:8081`. Empty means the cloud Bot API. See [Files over 50 MB](#files-over-50-mb). |
 | `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
-| `YANDEX_PROXY` | empty | `socks5h://`, `socks5://`, `http://`, or `https://` proxy for Yandex Music site and API requests only. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
-| `VK_PROXY` | empty | Optional `socks5h://`, `socks5://`, `http://`, or `https://` proxy for VK Music requests only. Credentials are supported but never logged. Empty keeps direct VK connections. |
+| `YANDEX_SINGLE_PROXY` | empty | Optional override of `YANDEX_PROXY` for direct track links; albums and playlists keep the base route. |
+| `YANDEX_FALLBACK_PROXY` | empty | Optional alternate proxy for single-track downloads; tried once on a transient connection error or a slow primary transfer. |
+| `YANDEX_PROXY` | empty | `socks5h://`, `socks5://`, `http://`, or `https://` proxy for Yandex Music requests, including single-track media downloads. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
+| `VK_PROXY` | empty | Optional `socks5h://`, `socks5://`, `http://`, or `https://` proxy for VK Music extraction and normal downloads. A cached single-track media URL is tried directly without login cookies, then through `VK_PROXY` if slow or unsuccessful. A failed cached URL is refreshed through the regular authenticated route. Credentials are never logged. |
+| `VK_SINGLE_SLEEP_MS` | `2000` | Delay between extraction requests for single VK tracks (500–2000 ms). Playlist pacing stays fixed at two seconds. |
 | `YANDEX_COOKIES_FILE` | empty | Netscape-format Yandex Music cookies used only for Yandex Music links. The file must contain a valid `Session_id` cookie; the bot reads and isolates only Yandex domains. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
 | `ADMIN_IDS` | empty | Comma-separated immutable owner IDs. Owners manage dynamic admins; all admins can use moderation, `/perf`, and redacted `/log`. |
 | `DOWNLOAD_DIR` | `downloads` | Temporary download directory. |

@@ -27,18 +27,23 @@ func TestYandexMusicLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fallback, err := envProxyURL("YANDEX_FALLBACK_PROXY")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := &downloader{
-		bin:               bin,
-		ffmpegBin:         ffmpeg,
-		downloadDir:       t.TempDir(),
-		yandexCookiesFile: os.Getenv("YANDEX_COOKIES_FILE"),
-		yandexProxy:       proxy,
-		maxFileSize:       maxFileSize,
-		probeCache:        newProbeJSONCache(),
+		bin:                 bin,
+		ffmpegBin:           ffmpeg,
+		downloadDir:         t.TempDir(),
+		yandexCookiesFile:   os.Getenv("YANDEX_COOKIES_FILE"),
+		yandexProxy:         proxy,
+		yandexFallbackProxy: fallback,
+		maxFileSize:         maxFileSize,
+		probeCache:          newProbeJSONCache(),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

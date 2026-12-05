@@ -52,8 +52,12 @@ func TestVKMusicLive(t *testing.T) {
 		}
 		limit = cfg.MaxFileSize
 	}
+	pace, err := vkSingleSleepConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Logf("live VK verification with max_file_size=%d (%.0f MiB)", limit, float64(limit)/(1024*1024))
-	d := &downloader{bin: bin, ffmpegBin: ffmpeg, downloadDir: t.TempDir(), vkCookiesFile: os.Getenv("VK_COOKIES_FILE"), vkProxy: proxy, maxFileSize: limit}
+	d := &downloader{bin: bin, ffmpegBin: ffmpeg, downloadDir: t.TempDir(), vkCookiesFile: os.Getenv("VK_COOKIES_FILE"), vkProxy: proxy, vkSingleSleepMS: pace, probeCache: newProbeJSONCache(), maxFileSize: limit}
 	for i, raw := range inputs.Tracks {
 		t.Run(strconv.Itoa(i+1), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)

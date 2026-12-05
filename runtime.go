@@ -79,7 +79,10 @@ func main() {
 	dl.youtubeClients = cfg.YTDLPYouTubeClients
 	dl.youtubeCookieClients = cfg.YTDLPYouTubeCookieClients
 	dl.yandexProxy = cfg.YandexProxy
+	dl.yandexFallbackProxy = cfg.YandexFallbackProxy
+	dl.yandexSingleProxy = cfg.YandexSingleProxy
 	dl.vkProxy = cfg.VKProxy
+	dl.vkSingleSleepMS = cfg.VKSingleSleepMS
 	if dl.potProviderURL = cfg.YTDLPPOTProviderURL; dl.potProviderURL != "" {
 		// yt-dlp refuses to start with a missing --plugin-dirs folder; without the image's folder
 		// the plugin must sit in one of yt-dlp's default plugin folders.

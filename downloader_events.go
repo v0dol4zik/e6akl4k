@@ -20,7 +20,7 @@ type downloadEvents struct {
 	ctx                            context.Context
 	source, format, quality        string
 	preparedAt, transferAt, postAt time.Time
-	size                           int64
+	size, transferred              int64
 	line                           []byte
 }
 
@@ -104,6 +104,10 @@ func (e *downloadEvents) event(line string) {
 		e.stage("source_extract", e.preparedAt, 0, true)
 		e.preparedAt = time.Time{}
 		e.transferAt = time.Now()
+	case strings.HasPrefix(event, "downloading:"):
+		if size, err := strconv.ParseInt(strings.TrimPrefix(event, "downloading:"), 10, 64); err == nil && size > e.transferred {
+			e.transferred = size
+		}
 	case strings.HasPrefix(event, "finished:"):
 		size, err := strconv.ParseInt(strings.TrimPrefix(event, "finished:"), 10, 64)
 		if err != nil || size < 0 || e.transferAt.IsZero() {
@@ -131,4 +135,42 @@ func (e *downloadEvents) close(ok bool) {
 		e.stage("source_transfer", e.transferAt, e.size, false)
 		e.stage("source_postprocess", e.postAt, 0, false)
 	}
+}
+
+// watchSlowTransfer only runs when a different route is available. It does
+// not constrain a healthy large download or interrupt FFmpeg postprocessing.
+func (e *downloadEvents) watchSlowTransfer(ctx context.Context, cancel context.CancelCauseFunc, window, startup time.Duration, minBytesPerSecond float64, cause error) {
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		var windowStart time.Time
+		var previous int64
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-ticker.C:
+				e.mu.Lock()
+				transfer, preparing, bytes := e.transferAt, e.preparedAt, e.transferred
+				e.mu.Unlock()
+				if transfer.IsZero() {
+					if windowStart.IsZero() && !preparing.IsZero() && now.Sub(preparing) >= startup {
+						cancel(cause)
+						return
+					}
+					continue
+				}
+				if windowStart.IsZero() {
+					windowStart = transfer
+				}
+				if elapsed := now.Sub(windowStart); elapsed >= window {
+					if float64(bytes-previous)/elapsed.Seconds() < minBytesPerSecond {
+						cancel(cause)
+						return
+					}
+					windowStart, previous = now, bytes
+				}
+			}
+		}
+	}()
 }
