@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"strings"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"time"
 )
 
@@ -12,19 +15,27 @@ type userPreference struct {
 
 var errInvalidDownloadOption = errors.New("недопустимый формат или качество")
 
-func (a *app) getLang(userID int64) (string, bool) {
-	a.mu.Lock()
-	lang, ok := a.userLang[userID]
-	a.mu.Unlock()
+type languagePreference struct {
+	lang      string
+	automatic bool
+	persisted bool
+}
+
+func (a *app) readLanguageLocked(userID int64) (languagePreference, bool) {
+	pref, ok := a.userLang[userID]
 	if !ok && a.store != nil {
-		lang, ok = a.store.language(a.ctx, userID)
-		if ok {
-			a.mu.Lock()
-			a.userLang[userID] = lang
-			a.mu.Unlock()
+		if pref, ok = a.store.languagePreference(a.ctx, userID); ok {
+			a.cacheLanguageLocked(userID, pref)
 		}
 	}
-	return lang, ok
+	return pref, ok
+}
+
+func (a *app) getLang(userID int64) (string, bool) {
+	a.langMu.Lock()
+	defer a.langMu.Unlock()
+	pref, ok := a.readLanguageLocked(userID)
+	return pref.lang, ok
 }
 
 func (a *app) langOrDefault(userID int64) string {
@@ -34,16 +45,83 @@ func (a *app) langOrDefault(userID int64) string {
 	return defaultLang
 }
 
-func (a *app) setLang(userID int64, lang string) {
-	a.mu.Lock()
-	a.userLang[userID] = lang
-	a.mu.Unlock()
-	if a.store != nil {
-		if err := a.store.setLanguage(a.ctx, userID, lang); err != nil {
-			// The in-memory value still keeps the bot usable if storage is temporarily busy.
-			return
+// New users use their Telegram language; English is the fallback for an
+// unsupported or unknown language. An absent tag retains the last locale.
+func telegramLanguage(tag, last string) string {
+	tag = strings.ToLower(strings.TrimSpace(tag))
+	if tag == "" {
+		if _, ok := languages[last]; ok {
+			return last
+		}
+		return "en"
+	}
+	base, _, _ := strings.Cut(strings.ReplaceAll(tag, "_", "-"), "-")
+	if _, ok := languages[base]; ok {
+		return base
+	}
+	return "en"
+}
+
+// Remember a new preference in SQLite only for a private interaction. Inline
+// and group users should not become private broadcast recipients by searching.
+func (a *app) observeLanguage(user *tgbotapi.User, private, rememberTransient bool) string {
+	if user == nil {
+		return defaultLang
+	}
+	a.langMu.Lock()
+	defer a.langMu.Unlock()
+	pref, known := a.readLanguageLocked(user.ID)
+	if known && !pref.automatic {
+		return pref.lang
+	}
+	lang := telegramLanguage(user.LanguageCode, pref.lang)
+	if pref.persisted && pref.lang == lang {
+		return lang
+	}
+	next := languagePreference{lang: lang, automatic: true}
+	if a.store != nil && (private || pref.persisted) {
+		if err := a.store.saveLanguage(a.ctx, user.ID, lang, true); err == nil {
+			next.persisted = true
 		}
 	}
+	if private || rememberTransient || next.persisted {
+		a.cacheLanguageLocked(user.ID, next)
+	}
+	return lang
+}
+
+func (a *app) setLang(userID int64, lang string) {
+	a.setLanguagePreference(userID, lang, false)
+}
+
+func (a *app) useTelegramLanguage(user *tgbotapi.User) string {
+	a.langMu.Lock()
+	defer a.langMu.Unlock()
+	pref, _ := a.readLanguageLocked(user.ID)
+	lang := telegramLanguage(user.LanguageCode, pref.lang)
+	a.saveLanguageLocked(user.ID, lang, true)
+	return lang
+}
+
+func (a *app) setLanguagePreference(userID int64, lang string, auto bool) {
+	a.langMu.Lock()
+	defer a.langMu.Unlock()
+	a.saveLanguageLocked(userID, lang, auto)
+}
+
+func (a *app) saveLanguageLocked(userID int64, lang string, auto bool) {
+	pref := languagePreference{lang: lang, automatic: auto}
+	if a.store != nil {
+		pref.persisted = a.store.saveLanguage(a.ctx, userID, lang, auto) == nil
+	}
+	a.cacheLanguageLocked(userID, pref)
+}
+
+func (a *app) cacheLanguageLocked(userID int64, pref languagePreference) {
+	if a.userLang == nil {
+		a.userLang = make(map[int64]languagePreference)
+	}
+	a.userLang[userID] = pref
 }
 
 // getPreference returns the user's default download format and quality.

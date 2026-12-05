@@ -112,7 +112,8 @@ type app struct {
 	cookieLoginCheck func(context.Context) cookieCheckResult
 
 	mu           sync.Mutex
-	userLang     map[int64]string
+	langMu       sync.Mutex
+	userLang     map[int64]languagePreference
 	userPref     map[int64]userPreference
 	urls         map[string]pendingURL
 	urlOrder     []string
@@ -160,7 +161,7 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 		inlineLimiter: newRateLimiter(cfg.InlineRateLimit, cfg.RateWindow),
 		recognizer:    &shazamRecognizer{python: firstNonEmpty(cfg.ShazamPython, "python3"), ffmpeg: "ffmpeg"},
 		voiceFiles:    newVoiceFileClient(),
-		userLang:      make(map[int64]string),
+		userLang:      make(map[int64]languagePreference),
 		userPref:      make(map[int64]userPreference),
 		urls:          make(map[string]pendingURL),
 		active:        make(map[string]activeDownload),
@@ -205,10 +206,11 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 }
 
 func (a *app) handleMessage(message *tgbotapi.Message) {
-	if message.From == nil {
+	if message.From == nil || message.Chat == nil {
 		return
 	}
 	userID := message.From.ID
+	lang := a.observeLanguage(message.From, message.Chat.IsPrivate(), true)
 	if message.IsCommand() {
 		if a.handleAdminCommand(message) {
 			return
@@ -216,49 +218,21 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		handled := true
 		switch message.Command() {
 		case "start":
-			if lang, ok := a.getLang(userID); ok {
-				a.sendText(message.Chat.ID, a.guideText("welcome", lang), "HTML", nil)
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.sendText(message.Chat.ID, a.guideText("welcome", lang), "HTML", nil)
 		case "language":
 			a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
 		case "help":
-			if lang, ok := a.getLang(userID); ok {
-				a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
 		case "settings":
-			if lang, ok := a.getLang(userID); ok {
-				a.sendText(message.Chat.ID, a.settingsText(userID, lang), "HTML", settingsKeyboard(lang))
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.sendText(message.Chat.ID, a.settingsText(userID, lang), "HTML", settingsKeyboard(lang))
 		case "history":
-			if lang, ok := a.getLang(userID); ok {
-				a.sendHistory(message.Chat.ID, userID, lang)
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.sendHistory(message.Chat.ID, userID, lang)
 		case "export", "cover":
-			if lang, ok := a.getLang(userID); ok {
-				a.handleExportCommand(message, lang, message.Command() == "cover")
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.handleExportCommand(message, lang, message.Command() == "cover")
 		case "lastfm":
-			if lang, ok := a.getLang(userID); ok {
-				a.handleLastfmCommand(message, lang)
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.handleLastfmCommand(message, lang)
 		case "notify":
-			if lang, ok := a.getLang(userID); ok {
-				a.handleNotifyCommand(message, lang)
-			} else {
-				a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
-			}
+			a.handleNotifyCommand(message, lang)
 		default:
 			handled = false
 		}
@@ -275,11 +249,6 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		return
 	}
 	if message.Text == "" {
-		return
-	}
-	lang, ok := a.getLang(userID)
-	if !ok {
-		a.sendText(message.Chat.ID, chooseLanguageText, "", languageKeyboard())
 		return
 	}
 	if allowed, retry := a.limiter.allow(userID); !allowed {
@@ -356,6 +325,9 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		log.Printf("Не удалось ответить на callback: %v", err)
 	}
 	data := callback.Data
+	if !strings.HasPrefix(data, "setlang:") {
+		a.observeLanguage(callback.From, callback.Message != nil && callback.Message.Chat != nil && callback.Message.Chat.IsPrivate(), true)
+	}
 	switch {
 	case strings.HasPrefix(data, supportNoticeCallback):
 		a.handleSupportNoticeDismiss(callback)
@@ -363,6 +335,9 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handleInlineCancel(callback)
 	case strings.HasPrefix(data, "help:"):
 		a.handleHelpSection(callback)
+	case data == "setlang:auto":
+		lang := a.useTelegramLanguage(callback.From)
+		a.safeEdit(callback, tr("language_auto_changed", lang), "HTML", nil)
 	case strings.HasPrefix(data, "setlang:"):
 		lang := strings.TrimPrefix(data, "setlang:")
 		if _, ok := languages[lang]; !ok {

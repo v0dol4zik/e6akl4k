@@ -20,6 +20,10 @@ var sizeUnits = map[string][]string{
 }
 
 var texts = map[string]map[string]string{
+	"language_auto_changed": {
+		"ru": "теперь язык бота выбирается автоматически по настройкам Telegram.",
+		"en": "the bot now follows your Telegram language.",
+	},
 	"language_changed": {
 		"ru": "язык изменён на {lang_name}.",
 		"en": "language changed to {lang_name}.",

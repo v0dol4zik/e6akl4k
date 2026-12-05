@@ -239,13 +239,7 @@ func (a *app) answerInline(queryID string, results []interface{}, button string)
 }
 
 func (a *app) inlineLang(user *tgbotapi.User) string {
-	if lang, ok := a.getLang(user.ID); ok {
-		return lang
-	}
-	if strings.HasPrefix(strings.ToLower(user.LanguageCode), "en") {
-		return "en"
-	}
-	return defaultLang
+	return a.observeLanguage(user, false, false)
 }
 
 func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {

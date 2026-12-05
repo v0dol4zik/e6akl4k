@@ -20,6 +20,7 @@ func languageKeyboard() *tgbotapi.InlineKeyboardMarkup {
 	for _, code := range languageOrder {
 		rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(languages[code], "setlang:"+code)))
 	}
+	rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData("🌐 как в Telegram / use Telegram language", "setlang:auto")))
 	markup := tgbotapi.NewInlineKeyboardMarkup(rows...)
 	return &markup
 }

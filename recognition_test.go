@@ -279,7 +279,7 @@ func TestVoiceRecognitionRejectsInvalidRequestsBeforeDownloading(t *testing.T) {
 		{"short", func(_ *app, m *tgbotapi.Message) { m.Voice.Duration = 2 }, tr("recognition_too_short", "en")},
 		{"long", func(_ *app, m *tgbotapi.Message) { m.Voice.Duration = 61 }, tr("recognition_too_long", "en")},
 		{"large", func(_ *app, m *tgbotapi.Message) { m.Voice.FileSize = maxVoiceBytes + 1 }, tr("recognition_too_large", "en")},
-		{"language", func(a *app, m *tgbotapi.Message) { m.From.ID = 99 }, chooseLanguageText},
+		{"automatic language", func(_ *app, m *tgbotapi.Message) { m.From.ID, m.From.LanguageCode, m.Voice.Duration = 99, "en-GB", 2 }, tr("recognition_too_short", "en")},
 		{"group", func(_ *app, m *tgbotapi.Message) { m.Chat.Type = "group" }, ""},
 		{"active job", func(a *app, _ *tgbotapi.Message) { a.beginUserDownload(10) }, tr("user_download_active", "en")},
 		{"rate limit", func(a *app, _ *tgbotapi.Message) { a.limiter = newRateLimiter(1, time.Hour); a.limiter.allow(10) }, "rate"},

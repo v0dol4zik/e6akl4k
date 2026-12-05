@@ -121,6 +121,7 @@ func (s *store) migrate(ctx context.Context) error {
 CREATE TABLE IF NOT EXISTS users (
   user_id INTEGER PRIMARY KEY,
   language TEXT NOT NULL,
+  language_auto INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS telegram_users (
@@ -245,6 +246,7 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 	for _, statement := range []string{
 		`ALTER TABLE audio_cache ADD COLUMN media_type TEXT NOT NULL DEFAULT 'audio'`,
 		`ALTER TABLE audio_cache ADD COLUMN source TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE users ADD COLUMN language_auto INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE users ADD COLUMN default_format TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN default_quality TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE download_history ADD COLUMN cache_key TEXT NOT NULL DEFAULT ''`,
@@ -467,14 +469,24 @@ func (s *store) clearHistory(ctx context.Context, userID int64) error {
 func (s *store) Close() error { return s.db.Close() }
 
 func (s *store) language(ctx context.Context, userID int64) (string, bool) {
-	var lang string
-	err := s.db.QueryRowContext(ctx, `SELECT language FROM users WHERE user_id=?`, userID).Scan(&lang)
-	return lang, err == nil
+	pref, ok := s.languagePreference(ctx, userID)
+	return pref.lang, ok
+}
+
+func (s *store) languagePreference(ctx context.Context, userID int64) (languagePreference, bool) {
+	var p languagePreference
+	err := s.db.QueryRowContext(ctx, `SELECT language,language_auto FROM users WHERE user_id=?`, userID).Scan(&p.lang, &p.automatic)
+	p.persisted = err == nil
+	return p, p.persisted
 }
 
 func (s *store) setLanguage(ctx context.Context, userID int64, lang string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO users(user_id, language, updated_at) VALUES(?,?,unixepoch())
-ON CONFLICT(user_id) DO UPDATE SET language=excluded.language, updated_at=excluded.updated_at`, userID, lang)
+	return s.saveLanguage(ctx, userID, lang, false)
+}
+
+func (s *store) saveLanguage(ctx context.Context, userID int64, lang string, auto bool) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO users(user_id, language, language_auto, updated_at) VALUES(?,?,?,unixepoch())
+ON CONFLICT(user_id) DO UPDATE SET language=excluded.language, language_auto=excluded.language_auto, updated_at=excluded.updated_at`, userID, lang, auto)
 	return err
 }
 
