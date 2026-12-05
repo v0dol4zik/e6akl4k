@@ -26,6 +26,8 @@ Heavy downloads, quick lookups, archive creation, and Telegram update handling h
 
 ## Project structure
 
+All Go source, Go tests, and embedded Python scripts are in `src/`. Go module files, deployment files, and runtime configuration remain at the repository root. File names below are relative to `src/`.
+
 | File | Responsibility |
 | --- | --- |
 | `runtime.go` | Startup, polling, configuration loading, and graceful shutdown. |

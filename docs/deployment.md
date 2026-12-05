@@ -161,7 +161,7 @@ Requirements: Go 1.26+, a recent `yt-dlp`, `ffmpeg`, and Deno available in `PATH
 cp .env.example .env
 # Set BOT_TOKEN, then protect the file.
 chmod 600 .env
-go build -o musicbot .
+go build -o musicbot ./src
 ./musicbot
 ```
 
