@@ -26,12 +26,24 @@ Heavy downloads, quick lookups, archive creation, and Telegram update handling h
 
 ## Project structure
 
-All Go source, Go tests, and embedded Python scripts are in `src/`. Go module files, deployment files, and runtime configuration remain at the repository root. File names below are relative to `src/`.
+Go module and deployment files stay at the repository root. Build the bot with
+`go build -o musicbot ./src/bot`; run tests with `go test ./...` from the root.
+
+| Directory | Responsibility |
+| --- | --- |
+| `src/bot/` | Entry point, Telegram handlers, source orchestration, delivery and SQLite state. |
+| `src/internal/settings/` | Environment configuration and limits. |
+| `src/internal/queue/` | Concurrency gates, FIFO admission and rate limiting. |
+| `src/internal/locale/` | Russian and English message catalog. |
+| `src/internal/telegram/` | Bot API request deadlines, retry rules and credential redaction. |
+| `src/internal/extractors/` | Embedded Python payloads, separated by service: `vk/`, `yandex/`, `newgrounds/` and `shazam/`. |
+
+Application files are relative to `src/bot/` in the table below; shared modules are shown with full paths.
 
 | File | Responsibility |
 | --- | --- |
 | `runtime.go` | Startup, polling, configuration loading, and graceful shutdown. |
-| `config.go` | Typed and validated environment configuration. |
+| `src/internal/settings/config.go` | Typed and validated environment configuration. |
 | `main.go` | Telegram handlers and file delivery. |
 | `workflows.go` | Previews, searches, playlist ranges, and shared caching. |
 | `resolver.go` | Safe oEmbed and Open Graph link resolution. |
@@ -49,23 +61,23 @@ All Go source, Go tests, and embedded Python scripts are in `src/`. Go module fi
 | `tracklist.go` | Downloads of Deezer and Yandex Music collections and pasted "Artist - Title" lists: every selected track is searched on YouTube and its best match downloaded within the playlist batches. |
 | `cover.go` | `/cover` artwork from music APIs (largest CDN rendition first) or `yt-dlp` thumbnails, with square selection and lossless PNG Topic cropping; sent as a document to keep full quality. |
 | `lastfm.go` | `/lastfm` profile linking, recent, loved and top track lists from the last.fm API, and a YouTube search for a picked track. |
-| `recognition.go`, `shazam.go`, `shazam_recognize.py` | Bounded Telegram voice download or confined read-only local Bot API file access, local decoding and Shazam fingerprint recognition, followed by a YouTube search and MP3 delivery. |
+| `recognition.go`, `shazam.go`, `src/internal/extractors/shazam/shazam_recognize.py` | Bounded Telegram voice download or confined read-only local Bot API file access, local decoding and Shazam fingerprint recognition, followed by a YouTube search and MP3 delivery. |
 | `notify.go` | Admin-only `/msgall` broadcasts with preview and confirmation, `/msg <tg_id>` direct notices, and the per-user `/notify` mute switch. |
 | `media_metrics.go` | Bounded stage-sample recorder and performance aggregation. |
 | `upload_progress.go` | Throttled status and multipart upload progress. |
 | `support_notice.go` | Throttled post-download support message and persistent opt-out. |
 | `search_rank.go` | Search normalization, confidence scoring, and version penalties. |
-| `scheduler.go` | Queues, rate limits, and request deduplication. |
+| `src/internal/queue/queue.go`, `cache_flights.go` | Queues, rate limits, and request deduplication. |
 | `app_state.go` | One-time actions and active jobs. |
 | `bot_ui.go` | Keyboards, URL validation, and formatting. |
 | `inline.go` | Inline state, result text, and YouTube link parsing. |
 | `inline_handlers.go` | Inline answers, downloads, and editing the sent message into audio. |
-| `newgrounds.go`, `newgrounds_extractor.py` | Direct audio extraction for current Newgrounds pages, bounded browser proofs, and isolated plugin/cookie files. |
+| `newgrounds.go`, `src/internal/extractors/newgrounds/newgrounds_extractor.py` | Direct audio extraction for current Newgrounds pages, bounded browser proofs, and isolated plugin/cookie files. |
 | `downloader.go` | `yt-dlp`, metadata, playlist ranges, and output files. |
 | `archive.go` | ZIP creation and splitting; each track is deleted as soon as it is packed. |
 | `disk_budget.go` | Disk reservations for playlist batches and the byte-based ZIP batch size. |
 | `health.go` | `/healthz`, `/metrics`, and disk monitoring. |
-| `locales.go` | Russian and English interface copy. |
+| `src/internal/locale/locales.go` | Russian and English interface copy. |
 | `bootstrap.sh` | One-time Docker, secret-directory, and safe SSH setup. |
 | `deploy.sh`, `rollback.sh` | Versioned deployment, SQLite backup, health verification, and rollback. |
 

@@ -3,8 +3,8 @@ FROM golang:1.26.5-bookworm AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
-COPY src/*.go src/yandex_music_v2.py src/shazam_recognize.py src/newgrounds_extractor.py src/vk_music_extractor.py ./src/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/musicbot ./src
+COPY src/ ./src/
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/musicbot ./src/bot
 
 FROM debian:bookworm-slim
 
