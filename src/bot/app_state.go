@@ -23,8 +23,50 @@ type languagePreference struct {
 	persisted bool
 }
 
+// fifoCache is a bounded map that evicts the oldest inserted key once it holds
+// more than maxStoredEntries entries, like the pending URL cache. Setting an
+// existing key only replaces its value: user IDs are reusable keys, so updates
+// and reinsertions must not add a second, newer eviction slot. It is not safe
+// for concurrent use; callers guard it with their own mutex.
+type fifoCache[K comparable, V any] struct {
+	entries map[K]V
+	order   []K
+}
+
+func (c *fifoCache[K, V]) get(key K) (V, bool) {
+	value, ok := c.entries[key]
+	return value, ok
+}
+
+func (c *fifoCache[K, V]) set(key K, value V) {
+	if c.entries == nil {
+		c.entries = make(map[K]V)
+	}
+	if _, exists := c.entries[key]; !exists {
+		c.order = append(c.order, key)
+	}
+	c.entries[key] = value
+	for len(c.order) > maxStoredEntries {
+		delete(c.entries, c.order[0])
+		c.order = c.order[1:]
+	}
+}
+
+func (c *fifoCache[K, V]) delete(key K) {
+	if _, exists := c.entries[key]; !exists {
+		return
+	}
+	delete(c.entries, key)
+	for i, ordered := range c.order {
+		if ordered == key {
+			c.order = append(c.order[:i], c.order[i+1:]...)
+			break
+		}
+	}
+}
+
 func (a *app) readLanguageLocked(userID int64) (languagePreference, bool) {
-	pref, ok := a.userLang[userID]
+	pref, ok := a.userLang.get(userID)
 	if !ok && a.store != nil {
 		if pref, ok = a.store.languagePreference(a.ctx, userID); ok {
 			a.cacheLanguageLocked(userID, pref)
@@ -120,23 +162,20 @@ func (a *app) saveLanguageLocked(userID int64, lang string, auto bool) {
 }
 
 func (a *app) cacheLanguageLocked(userID int64, pref languagePreference) {
-	if a.userLang == nil {
-		a.userLang = make(map[int64]languagePreference)
-	}
-	a.userLang[userID] = pref
+	a.userLang.set(userID, pref)
 }
 
 // getPreference returns the user's default download format and quality.
 // ok is false when the user should be asked every time.
 func (a *app) getPreference(userID int64) (string, string, bool) {
 	a.mu.Lock()
-	pref, cached := a.userPref[userID]
+	pref, cached := a.userPref.get(userID)
 	a.mu.Unlock()
 	if !cached && a.store != nil {
 		format, quality, _ := a.store.userPreference(a.ctx, userID)
 		pref = userPreference{Format: format, Quality: quality}
 		a.mu.Lock()
-		a.userPref[userID] = pref
+		a.userPref.set(userID, pref)
 		a.mu.Unlock()
 	}
 	if pref.Format == "" || !validDownloadOption(pref.Format, pref.Quality) {
@@ -154,12 +193,12 @@ func (a *app) setPreference(userID int64, format, quality string) error {
 		quality = ""
 	}
 	a.mu.Lock()
-	a.userPref[userID] = userPreference{Format: format, Quality: quality}
+	a.userPref.set(userID, userPreference{Format: format, Quality: quality})
 	a.mu.Unlock()
 	if a.store != nil {
 		if err := a.store.setUserPreference(a.ctx, userID, format, quality); err != nil {
 			a.mu.Lock()
-			delete(a.userPref, userID)
+			a.userPref.delete(userID)
 			a.mu.Unlock()
 			return err
 		}
