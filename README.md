@@ -9,7 +9,7 @@
  ░███████   ░██████   ░█████░██ ░██    ░██░██      ░██   ░██    ░██
  ~~~
 ## A self-hosted Telegram bot for downloading music from streaming services
->warn! this project contins [![AI code · human-maintained](assets/ai-code-badge.svg)](docs/ai-code-badge.md)
+>warn! this project contains [![AI code · human-maintained](assets/ai-code-badge.svg)](docs/ai-code-badge.md)
 
 [English](#english) | [Русский](#русский)
 
