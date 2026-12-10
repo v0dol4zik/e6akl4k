@@ -255,7 +255,8 @@ func callbackChatID(callback *tgbotapi.CallbackQuery) int64 {
 	return callback.From.ID
 }
 
-// allowUserRequest applies the per-user rate limit to export, cover and last.fm requests.
+// allowUserRequest applies the per-user rate limit to downloads, searches, export, cover and
+// last.fm requests.
 func (a *app) allowUserRequest(chatID, userID int64, lang string) bool {
 	allowed, retry := a.limiter.Allow(userID)
 	if !allowed {
