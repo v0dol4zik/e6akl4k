@@ -323,14 +323,14 @@ func TestValidAudioPathStaysInsideSession(t *testing.T) {
 	}
 }
 
-func TestManifestLineCount(t *testing.T) {
+func TestProgressLineCount(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "manifest.jsonl")
-	content := "{\"id\":\"one\"}\nnot-json\n{\"id\":\"two\"}\n"
+	content := "{\"id\":\"one\"}\n\n   \n{\"id\":\"two\"}\n"
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := manifestLineCount(path); got != 2 {
-		t.Fatalf("manifestLineCount() = %d, want 2", got)
+	if got := progressLineCount(path); got != 2 {
+		t.Fatalf("progressLineCount() = %d, want 2", got)
 	}
 }
 

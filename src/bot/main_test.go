@@ -67,10 +67,10 @@ func TestActiveDownloadIsBoundToOwnerAndChat(t *testing.T) {
 }
 
 func TestPlaylistTrackLimit(t *testing.T) {
-	if err := validatePlaylistSize(maxPlaylistTracks); err != nil {
+	if err := validatePlaylistSizeWithLimit(maxPlaylistTracks, maxPlaylistTracks); err != nil {
 		t.Fatalf("playlist at the limit was rejected: %v", err)
 	}
-	err := validatePlaylistSize(maxPlaylistTracks + 1)
+	err := validatePlaylistSizeWithLimit(maxPlaylistTracks+1, maxPlaylistTracks)
 	var tooLarge playlistTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Fatalf("unexpected error type: %T (%v)", err, err)

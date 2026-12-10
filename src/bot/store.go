@@ -922,23 +922,3 @@ func (s *store) discardPendingUpdates(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM telegram_updates WHERE status='pending'`)
 	return err
 }
-
-func (s *store) importLegacyInlineCache(ctx context.Context, path string) error {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	var entries map[string]string
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return err
-	}
-	for key, fileID := range entries {
-		if err := s.putCachedAudio(ctx, cachedAudio{Key: key, FileID: fileID, Format: "mp3", Quality: "320"}); err != nil {
-			return err
-		}
-	}
-	return os.Rename(path, path+".migrated")
-}

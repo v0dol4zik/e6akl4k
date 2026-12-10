@@ -716,10 +716,6 @@ func (r *downloadResult) applyManifest(entry mediaInfo, format, quality string) 
 	}
 }
 
-func validatePlaylistSize(count int) error {
-	return validatePlaylistSizeWithLimit(count, maxPlaylistTracks)
-}
-
 func validatePlaylistSizeWithLimit(count, limit int) error {
 	if count > limit {
 		return playlistTooLargeError{Count: count, Limit: limit}
@@ -1435,24 +1431,6 @@ func readManifest(path string) ([]mediaInfo, error) {
 		entries = append(entries, entry)
 	}
 	return entries, scanner.Err()
-}
-
-func manifestLineCount(path string) int {
-	file, err := os.Open(path)
-	if err != nil {
-		return 0
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
-	count := 0
-	for scanner.Scan() {
-		var entry mediaInfo
-		if json.Unmarshal(scanner.Bytes(), &entry) == nil {
-			count++
-		}
-	}
-	return count
 }
 
 func progressLineCount(path string) int {
