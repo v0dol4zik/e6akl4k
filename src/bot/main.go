@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"musicbot/src/internal/locale"
 	"musicbot/src/internal/queue"
@@ -258,23 +259,30 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 	if message.Text == "" {
 		return
 	}
-	if allowed, retry := a.limiter.Allow(userID); !allowed {
-		if a.store != nil {
-			a.store.increment(a.ctx, "rate_limited")
-		}
-		a.sendText(message.Chat.ID, locale.Text("rate_limited", lang, "seconds", strconv.Itoa(int(retry.Seconds())+1)), "", nil)
-		return
-	}
+	// The message is classified before a rate-limit token is spent, so that ordinary group
+	// conversation and ignored messages stay free.
 	urls := detectURLs(message.Text, maxBatchLinks+1)
 	if len(urls) >= 2 {
+		if !a.allowUserRequest(message.Chat.ID, userID, lang) {
+			return
+		}
 		a.handleIncomingBatch(message, urls, lang)
 		return
 	}
 	if len(urls) == 1 {
+		if !a.allowUserRequest(message.Chat.ID, userID, lang) {
+			return
+		}
 		a.handleIncomingURL(message, urls[0], lang)
 		return
 	}
 	if message.Chat.IsPrivate() {
+		if strings.TrimSpace(message.Text) == "" {
+			return
+		}
+		if !a.allowUserRequest(message.Chat.ID, userID, lang) {
+			return
+		}
 		if tracks := pastedTracklist(message.Text); tracks != nil {
 			a.presentPastedTracklist(message, tracks, lang)
 			return
@@ -282,7 +290,64 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		a.handlePrivateSearch(message, message.Text, lang)
 		return
 	}
-	a.sendText(message.Chat.ID, a.guideText("invalid_link", lang), "HTML", nil)
+	// In groups and supergroups text without a link is ordinary conversation: the bot only
+	// searches when the message addresses it and stays silent otherwise.
+	query, addressed := a.groupSearchQuery(message)
+	if !addressed || strings.TrimSpace(query) == "" {
+		return
+	}
+	if !a.allowUserRequest(message.Chat.ID, userID, lang) {
+		return
+	}
+	a.handlePrivateSearch(message, query, lang)
+}
+
+// groupSearchQuery reports whether a group message explicitly addresses the bot and returns
+// the search query left after removing the bot mention. A reply to one of the bot's own
+// messages also addresses the bot; everything else is ordinary conversation.
+func (a *app) groupSearchQuery(message *tgbotapi.Message) (string, bool) {
+	if a.bot == nil {
+		return "", false
+	}
+	if reply := message.ReplyToMessage; reply != nil && reply.From != nil && reply.From.ID == a.bot.Self.ID {
+		return message.Text, true
+	}
+	for _, entity := range message.Entities {
+		if entity.Type != "mention" || entity.Offset < 0 || entity.Length <= 0 {
+			continue
+		}
+		start, end, ok := utf16ByteRange(message.Text, entity.Offset, entity.Length)
+		// Only a mention of this bot counts; mentions of other users or bots never trigger a search.
+		if !ok || !strings.EqualFold(message.Text[start:end], "@"+a.bot.Self.UserName) {
+			continue
+		}
+		return strings.TrimSpace(strings.TrimSpace(message.Text[:start]) + " " + strings.TrimSpace(message.Text[end:])), true
+	}
+	return "", false
+}
+
+// utf16ByteRange converts Telegram entity offsets, which count UTF-16 code units, into Go
+// byte offsets. It reports false when the entity does not sit on a rune boundary of text.
+func utf16ByteRange(text string, offset, length int) (int, int, bool) {
+	units, start, end := 0, -1, -1
+	for i, r := range text {
+		if units == offset {
+			start = i
+		}
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+		if start >= 0 && units >= offset+length {
+			end = i + utf8.RuneLen(r)
+			break
+		}
+	}
+	if start < 0 || end < 0 {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 // handleAudioSearch turns a forwarded audio file into a title search using its
