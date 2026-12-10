@@ -121,8 +121,8 @@ type app struct {
 
 	mu           sync.Mutex
 	langMu       sync.Mutex
-	userLang     map[int64]languagePreference
-	userPref     map[int64]userPreference
+	userLang     fifoCache[int64, languagePreference]
+	userPref     fifoCache[int64, userPreference]
 	urls         map[string]pendingURL
 	urlOrder     []string
 	active       map[string]activeDownload
@@ -169,8 +169,6 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 		inlineLimiter: queue.NewRateLimiter(cfg.InlineRateLimit, cfg.RateWindow),
 		recognizer:    &shazamRecognizer{python: firstNonEmpty(cfg.ShazamPython, "python3"), ffmpeg: "ffmpeg"},
 		voiceFiles:    newVoiceFileClient(),
-		userLang:      make(map[int64]languagePreference),
-		userPref:      make(map[int64]userPreference),
 		urls:          make(map[string]pendingURL),
 		active:        make(map[string]activeDownload),
 		activeUser:    make(map[int64]bool),
