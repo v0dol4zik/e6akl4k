@@ -39,7 +39,7 @@ func TestFlightGroupDeduplicatesWork(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			entry, err := group.do(context.Background(), "same", func() (cachedAudio, error) {
+			entry, err := group.doContext(context.Background(), "same", func(context.Context) (cachedAudio, error) {
 				calls.Add(1)
 				time.Sleep(20 * time.Millisecond)
 				return cachedAudio{FileID: "one"}, nil

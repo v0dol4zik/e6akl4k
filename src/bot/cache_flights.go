@@ -18,10 +18,6 @@ type flightGroup struct {
 	m  map[string]*flightCall
 }
 
-func (g *flightGroup) do(ctx context.Context, key string, fn func() (cachedAudio, error)) (cachedAudio, error) {
-	return g.doContext(ctx, key, func(context.Context) (cachedAudio, error) { return fn() })
-}
-
 func (g *flightGroup) doContext(ctx context.Context, key string, fn func(context.Context) (cachedAudio, error)) (cachedAudio, error) {
 	if err := ctx.Err(); err != nil {
 		return cachedAudio{}, err

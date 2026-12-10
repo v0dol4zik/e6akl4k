@@ -1143,10 +1143,6 @@ func (a *app) handleDeliveryChoice(callback *tgbotapi.CallbackQuery) {
 	a.handleDownload(callback)
 }
 
-func (a *app) runDownload(ctx context.Context, url, format, quality string, progress downloadProgress) ([]downloadResult, error) {
-	return a.runDownloadRange(ctx, url, format, quality, 0, 0, progress)
-}
-
 // runRankedLookup performs a YouTube text search and ranks the candidates.
 func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
 	_, release, err := a.lookups.Acquire(ctx)
@@ -1158,14 +1154,6 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 	}
 	defer release()
 	return a.downloader.searchLookup(ctx, query, expectedDuration)
-}
-
-func (a *app) runDownloadRange(ctx context.Context, url, format, quality string, start, end int, progress downloadProgress) ([]downloadResult, error) {
-	return a.runDownloadRangeQueued(ctx, url, format, quality, start, end, nil, progress)
-}
-
-func (a *app) runDownloadRangeQueued(ctx context.Context, url, format, quality string, start, end int, queued func(int), progress downloadProgress) ([]downloadResult, error) {
-	return a.runDownloadRangeQueuedWithPreview(ctx, url, format, quality, start, end, mediaPreview{}, queued, progress)
 }
 
 func (a *app) runDownloadRangeQueuedWithPreview(ctx context.Context, url, format, quality string, start, end int, preview mediaPreview, queued func(int), progress downloadProgress) ([]downloadResult, error) {
