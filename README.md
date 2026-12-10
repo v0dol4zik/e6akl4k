@@ -80,10 +80,3 @@ BOT_TOKEN='токен-твоего-бота' ./bootstrap.sh
 git pull --ff-only origin main
 ./deploy.sh
 ```
-
-## Interface language
-
-New users get Russian or English from Telegram automatically (English is the
-fallback for an unsupported or missing language). Once seen, a known automatic
-language is kept if Telegram omits the tag. `/language` can set a fixed language
-or restore automatic mode. Existing manual choices are preserved.
