@@ -178,7 +178,7 @@ func (a *app) cachedResult(ctx context.Context, item pendingURL, format, quality
 	for _, key := range keys {
 		seen[key] = true
 	}
-	for _, candidate := range a.store.audioFingerprintKeys(ctx, item.Preview.Artist, item.Preview.Title) {
+	for _, candidate := range a.store.audioFingerprintKeys(ctx, item.Preview.Artist, item.Preview.Title, format, quality) {
 		if candidate.CacheKey == "" || seen[candidate.CacheKey] {
 			continue
 		}

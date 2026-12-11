@@ -149,9 +149,6 @@ func main() {
 	_ = startHTTPServer(ctx, application, cfg.HTTPAddr)
 	application.startDiskMonitor(ctx)
 	if cfg.CacheChatID != 0 {
-		if err := migrateLegacyInlineCache(ctx, state, inlineCachePath(dl.downloadDir), cfg.CacheTTL); err != nil {
-			log.Printf("Мигрировать inline-кэш: %v", err)
-		}
 		application.inline = newInlineService(state, cfg.CacheTTL)
 		log.Printf("Inline-режим включён, cache-чат: %d", cfg.CacheChatID)
 	} else {

@@ -398,7 +398,7 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 	for _, key := range keys {
 		seen[key] = true
 	}
-	for _, candidate := range a.store.audioFingerprintKeys(ctx, pending.Preview.Artist, pending.Preview.Title) {
+	for _, candidate := range a.store.audioFingerprintKeys(ctx, pending.Preview.Artist, pending.Preview.Title, format, quality) {
 		if candidate.CacheKey == "" || seen[candidate.CacheKey] {
 			continue
 		}
