@@ -16,7 +16,7 @@ printf 'PasswordAuthentication yes\n' > "$ssh_config"
 printf '#!/usr/bin/env bash\nprintf "passwordauthentication no\\npubkeyauthentication yes\\n"\n' > "$fixture/sshd"
 chmod +x "$fixture/sshd"
 sed "s@/etc/@$fixture/etc/@g; s@/usr/sbin/sshd@$fixture/sshd@g" "$root/bootstrap.sh" > "$fixture/bootstrap.sh"
-cp -- "$root/deploy.sh" "$fixture/"
+cp -- "$root/deploy.sh" "$root/deploy-common.sh" "$fixture/"
 
 sudo() { "$@"; }
 env() {

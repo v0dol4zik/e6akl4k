@@ -64,20 +64,59 @@ cd /path/to/e6akl4k
 ./deploy.sh
 ```
 
-Without an argument, `deploy.sh` builds a uniquely tagged local image. To deploy a prebuilt image, pass its exact tag:
+Without an argument, `deploy.sh` gives each local build a fresh tag, even for
+repeated builds of the same commit. In a Git checkout, the tag includes the
+revision and marks staged, unstaged, and non-ignored untracked changes as dirty.
+To deploy a prebuilt image, pass its exact tag:
 
 ```bash
 ./deploy.sh registry.example.com/group/project:0123456789abcdef
 ```
 
-The script validates Compose, free space, and SQLite, creates a timestamped database backup, deploys the exact image, and waits for a healthy container. Failure restores the previous image automatically. A manual rollback is available through `./rollback.sh`.
+Before building or pulling, the script keeps a local tag for the image ID of
+the healthy running bot, or uses the last recorded healthy image if no healthy
+bot is running. It validates Compose, free space, and SQLite, creates a
+timestamped database backup, and starts the new image.
+
+If startup fails, the container stops or becomes unhealthy, or the health
+check times out, the script tries the previous image. It reports recovery only
+when that container is healthy. The deployment still exits nonzero, even if
+recovery succeeds. On a first deployment there may be no image to restore.
+
+### Rolling back
+
+Run one deployment or rollback at a time. To restore the saved previous image,
+run as the normal deployment user with `sudo` access:
+
+```bash
+./rollback.sh
+```
+
+If the previous image is missing or the saved state is invalid, `rollback.sh`
+reports the problem without starting a container. Only a healthy deployment or
+manual rollback replaces `.deploy/images`. The first line is the current image,
+and the second is the previous image if there is one. Failed releases and
+automatic recovery leave the file unchanged. The scripts read the old
+`.deploy/current-image` and `.deploy/previous-image` files until the first
+successful operation writes the new file.
+
+Both images are retained under local `musicbot:retained-*` tags so a build
+cannot overwrite them. `sudo docker image prune` without `-a` only removes
+dangling images. Do not remove either saved tag or use `docker image prune -a`
+or `docker system prune -a`; those commands can remove an inactive rollback
+image. Image rollback does not revert configuration or restore a database
+backup.
 
 ### Switching to a local Telegram Bot API server
 
 Images older than `TELEGRAM_API_URL` support refuse to start with `MAX_FILE_SIZE` above 50 MiB and would talk to the cloud Bot API, which refuses the bot for 10 minutes after the switch. Switch in two deployments, so that an automatic rollback never lands on such an image:
 
 1. Deploy the new code with the unchanged `.env` and check that the bot is healthy.
-2. Create `telegram-bot-api.env` (see [Files over 50 MB](configuration.md#files-over-50-mb)), back up `.env`, add `telegram-bot-api` to `COMPOSE_PROFILES`, `TELEGRAM_API_URL=http://telegram-bot-api:8081`, and the larger `MAX_FILE_SIZE`, then run `./deploy.sh "$(cat .deploy/current-image)"`. The bot log should show the logout from the cloud and `Telegram Bot API: локальный сервер http://telegram-bot-api:8081`.
+2. Create `telegram-bot-api.env` (see [Files over 50 MB](configuration.md#files-over-50-mb)),
+   back up `.env`, add `telegram-bot-api` to `COMPOSE_PROFILES`, set
+   `TELEGRAM_API_URL=http://telegram-bot-api:8081` and the larger `MAX_FILE_SIZE`,
+   then run `./deploy.sh "$(sudo head -n 1 .deploy/images)"`. The bot log should
+   show logout from the cloud API and a connection to `http://telegram-bot-api:8081`.
 
 To move back, restore the previous `.env`, redeploy the current image 10 minutes after the switch at the earliest, and stop the server with `docker compose stop telegram-bot-api`. Roll back to an image without local server support only after that.
 
@@ -163,12 +202,10 @@ scrape_configs:
 
 ## Updating external tools
 
-The Dockerfile pins `yt-dlp` and Deno through build arguments and verifies their published SHA-256 checksums. To update them deliberately, change `YTDLP_VERSION` or `DENO_VERSION`, then run:
-
-```bash
-sudo docker compose build --no-cache --pull
-sudo docker compose up -d
-```
+The Dockerfile pins `yt-dlp` and Deno through build arguments and verifies
+their published SHA-256 checksums. Change `YTDLP_VERSION` or `DENO_VERSION`,
+then run `./deploy.sh` to build a new image and keep the previous one available
+for rollback.
 
 ## Manual launch
 
