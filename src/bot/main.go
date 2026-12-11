@@ -195,6 +195,14 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 			success = false
 		}
 	}()
+	if update.Message != nil {
+		if _, target, addressed := strings.Cut(update.Message.CommandWithAt(), "@"); addressed &&
+			(a.bot == nil || !strings.EqualFold(target, a.bot.Self.UserName)) {
+			// Commands addressed elsewhere must not trigger admin actions, ban
+			// replies, or the normal URL/search fallback.
+			return true
+		}
+	}
 	a.observeTelegramUsers(update)
 	if a.rejectBannedUpdate(update) {
 		return true

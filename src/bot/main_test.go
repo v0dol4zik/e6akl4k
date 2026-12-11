@@ -759,3 +759,40 @@ func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
 		t.Fatalf("restored=%v pending=%+v retry shown=%v", ok, got, retryShown.Load())
 	}
 }
+
+func TestGroupCommandsOnlyHandleTheirOwnBotAddress(t *testing.T) {
+	var replies int
+	client := handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch filepath.Base(r.URL.Path) {
+		case "getMe":
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"TestBot"}}`)
+		case "sendMessage":
+			replies++
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":-20,"type":"supergroup"}}}`)
+		default:
+			t.Errorf("unexpected Telegram method: %s", r.URL.Path)
+		}
+	})}
+	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newApp(context.Background(), bot, nil)
+	for _, tc := range []struct {
+		command, args string
+		want          int
+	}{
+		{command: "/help@other_bot"},
+		{command: "/unrecognized@other_bot", args: " https://youtu.be/bbbbbbbbbbb"},
+		{command: "/help@TestBot", want: 1},
+		{command: "/help@TESTbot", want: 1},
+		{command: "/help", want: 1},
+	} {
+		replies = 0
+		update := tgbotapi.Update{Message: &tgbotapi.Message{Text: tc.command + tc.args, Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Length: len(tc.command)}}, From: &tgbotapi.User{ID: 10}, Chat: &tgbotapi.Chat{ID: -20, Type: "supergroup"}}}
+		if !a.handleUpdate(update) || replies != tc.want {
+			t.Errorf("%s: %d replies, want %d", tc.command, replies, tc.want)
+		}
+	}
+}
