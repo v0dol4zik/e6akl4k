@@ -81,7 +81,7 @@ The zero request delay and four concurrent fragments favor download latency. Inc
 | `DISK_WARNING_BYTES` | `536870912` | Free-space threshold that triggers an administrator warning and the reserve every playlist batch keeps: a batch starts only while the free space, less the batches still downloading, stays above it after the batch's estimated size, and otherwise waits up to 15 minutes. `/healthz` fails below a quarter of it. |
 | `DISK_CHECK_INTERVAL` | `10m` | Disk monitoring interval. |
 | `STATUS_MESSAGE` | `true` | Keep a pinned status message in the error chat and announce failures and recoveries there. See [Status message](#status-message). |
-| `COOKIE_CHECK_INTERVAL` | `3h` | How often to verify authentication and a full audio download with the configured cookies, signed-in player clients and PO provider. Runs independently of `STATUS_MESSAGE`. `0` disables scheduled checks; manual results expire after three hours. |
+| `COOKIE_CHECK_INTERVAL` | `3h` | How often to verify authentication and a full audio download with the configured cookies, signed-in player clients and PO provider. Runs independently of `STATUS_MESSAGE`. `0` disables scheduled checks, not manual or failure-triggered checks. In that case, successful results stay fresh for three hours. |
 | `ERROR_DIGEST_INTERVAL` | `24h` | Window of the silent digest of expected errors. `0` disables the digest. |
 
 Completed tracks, user language, observed Telegram username-to-ID mappings, dismissed support notices, counters, pending Telegram updates, dynamic administrators, bans, audit records, bounded performance samples, and 90 days of download history are stored in SQLite. `/id @username` can resolve only users previously visible to the bot because the Bot API does not provide arbitrary username lookup. The post-download support notice is shown at most once per 24 hours until the user permanently hides it. IDs in `ADMIN_IDS` are immutable owners; only owners may use `/addadmin` and `/deladmin`. The old `inline-audio-cache.json` is imported automatically and renamed with a `.migrated` suffix.
@@ -111,7 +111,7 @@ With `STATUS_MESSAGE=true` the bot posts a status message to the error chat, pin
 - Telegram API (the local server when `TELEGRAM_API_URL` is set) with `getMe`;
 - SQLite;
 - free disk space: yellow below `DISK_WARNING_BYTES`, red below a quarter of it;
-- YouTube cookies: authentication plus a full test audio download with cookies, and the age of the checked file. Green requires both checks to succeed for the current file within `COOKIE_CHECK_INTERVAL`. A failed login is red; blocked media, inconclusive checks, missing results, changed files and expired successes are yellow;
+- YouTube cookies: authentication plus a full test audio download with cookies, and the age of the checked file. Green requires both checks to succeed for the current file within `COOKIE_CHECK_INTERVAL` (three hours when scheduled checks are disabled). A failed login is red; blocked media, inconclusive checks, missing results, changed files and expired successes are yellow;
 - the Yandex relay, when `YANDEX_PROXY` is set, with a TCP connection to the proxy; the address is never shown;
 - the YouTube PO token server, when `YTDLP_POT_PROVIDER_URL` is set, with a TCP connection to it;
 - `yt-dlp`: the installed version and, once every six hours, the newest release on GitHub;

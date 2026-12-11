@@ -68,6 +68,55 @@ func TestLoadConfigRejectsInvalidEnvironment(t *testing.T) {
 	}
 }
 
+func TestLoadConfigBackgroundIntervals(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "token")
+	for _, test := range []struct {
+		name, cookie, digest, invalid string
+		wantCookie, wantDigest        time.Duration
+	}{
+		{"defaults", "", "", "", 3 * time.Hour, 24 * time.Hour},
+		{"cookie checks disabled", "0", "", "", 0, 24 * time.Hour},
+		{"error digest disabled", "", "0", "", 3 * time.Hour, 0},
+		{"both disabled with units", " 0s ", "0h", "", 0, 0},
+		{"positive intervals", "45m", "2h", "", 45 * time.Minute, 2 * time.Hour},
+		{"negative cookie interval", "-1s", "", "COOKIE_CHECK_INTERVAL", 0, 0},
+		{"negative digest interval", "", "-1h", "ERROR_DIGEST_INTERVAL", 0, 0},
+		{"negative interval rounded to zero", "-0.1ns", "", "COOKIE_CHECK_INTERVAL", 0, 0},
+		{"malformed cookie interval", "soon", "", "COOKIE_CHECK_INTERVAL", 0, 0},
+		{"malformed digest interval", "", "24", "ERROR_DIGEST_INTERVAL", 0, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("COOKIE_CHECK_INTERVAL", test.cookie)
+			t.Setenv("ERROR_DIGEST_INTERVAL", test.digest)
+			cfg, err := Load()
+			if test.invalid != "" {
+				if err == nil || !strings.Contains(err.Error(), test.invalid) {
+					t.Fatalf("expected an error for %s, got %v", test.invalid, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.CookieCheckInterval != test.wantCookie || cfg.ErrorDigestInterval != test.wantDigest {
+				t.Fatalf("cookie interval=%v, digest interval=%v; want %v and %v", cfg.CookieCheckInterval, cfg.ErrorDigestInterval, test.wantCookie, test.wantDigest)
+			}
+		})
+	}
+}
+
+func TestLoadConfigOtherDurationsRejectZero(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "token")
+	for _, key := range []string{"RATE_WINDOW", "CACHE_TTL", "SHUTDOWN_TIMEOUT", "DISK_CHECK_INTERVAL"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "0")
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("%s=0 must be rejected, got %v", key, err)
+			}
+		})
+	}
+}
+
 func TestLoadConfigShazamPython(t *testing.T) {
 	t.Setenv("BOT_TOKEN", "token")
 	t.Setenv("XDG_DATA_HOME", t.TempDir())

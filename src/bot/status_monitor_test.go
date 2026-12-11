@@ -13,9 +13,11 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/settings"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -318,6 +320,40 @@ func TestRunCookieChecksRecordsScheduledCheck(t *testing.T) {
 	if got := application.lastCookieCheck(context.Background()).Login; got != cookieLoginInvalid {
 		t.Fatalf("recorded result=%s", got)
 	}
+}
+
+func TestDisabledBackgroundIntervals(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "token")
+	t.Setenv("COOKIE_CHECK_INTERVAL", "0")
+	t.Setenv("ERROR_DIGEST_INTERVAL", "0")
+	cfg, err := settings.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		application, state, _, _ := newStatusTestApp(t, &statusTestTelegram{})
+		application.cfg.CookieCheckInterval = cfg.CookieCheckInterval
+		application.cfg.ErrorDigestInterval = cfg.ErrorDigestInterval
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := state.setMetadata(ctx, cookieCheckStateKey, ""); err != nil {
+			t.Fatal(err)
+		}
+		application.cookieLoginCheck = func(context.Context) cookieCheckResult {
+			t.Error("scheduled cookie check ran with a zero interval")
+			return cookieCheckResult{}
+		}
+		application.runCookieChecks(ctx)
+		if ctx.Err() != nil {
+			t.Fatal("disabled cookie scheduler did not return before cancellation")
+		}
+		application.startErrorDigest(ctx)
+		synctest.Wait()
+		if got := state.metadata(ctx, errorDigestMetadataKey); got != "" {
+			t.Fatalf("disabled error digest started a window at %q", got)
+		}
+	})
 }
 
 func TestRelayStatusHidesAddress(t *testing.T) {
