@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-PROJECT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-COMPOSE_FILE="$PROJECT_DIR/docker-compose.yml"
+. "$(dirname -- "${BASH_SOURCE[0]}")/deploy-common.sh"
 TARGET_IMAGE="${1:-${MUSICBOT_IMAGE:-}}"
-SUDO=""
-
-if (( EUID != 0 )); then
-  command -v sudo >/dev/null 2>&1 || { echo "Нужны root или sudo." >&2; exit 1; }
-  SUDO="sudo"
-fi
 
 for command in docker sqlite3; do
   command -v "$command" >/dev/null 2>&1 || { echo "$command не найден. Сначала запусти ./bootstrap.sh" >&2; exit 1; }
@@ -22,27 +15,28 @@ for path in downloads cache; do
   [[ -d "$PROJECT_DIR/$path" ]] || { echo "Нужен каталог $PROJECT_DIR/$path. Проверь путь и запусти ./bootstrap.sh" >&2; exit 1; }
 done
 
-compose_image() {
-  if [[ -n "$SUDO" ]]; then
-    $SUDO env MUSICBOT_IMAGE="$1" docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "${@:2}"
-  else
-    MUSICBOT_IMAGE="$1" docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "${@:2}"
-  fi
-}
-
+local_build=false
 if [[ -z "$TARGET_IMAGE" ]]; then
-  version="$(git -C "$PROJECT_DIR" rev-parse --short=12 HEAD 2>/dev/null || date -u +%Y%m%d%H%M%S)"
-  if ! git -C "$PROJECT_DIR" diff --quiet --ignore-submodules -- 2>/dev/null || [[ -n "$(git -C "$PROJECT_DIR" ls-files --others --exclude-standard 2>/dev/null)" ]]; then
-    version="$version-dirty-$(date -u +%Y%m%d%H%M%S)"
+  local_build=true
+  if version="$(git -C "$PROJECT_DIR" rev-parse --short=12 HEAD 2>/dev/null)"; then
+    worktree="$(git -C "$PROJECT_DIR" status --porcelain=v1 --untracked-files=normal)"
+    if [[ -n "$worktree" ]]; then version="$version-dirty"; fi
+  else
+    version=local
   fi
-  TARGET_IMAGE="musicbot:$version"
+  read -r build_id < /proc/sys/kernel/random/uuid
+  TARGET_IMAGE="musicbot:$version-$build_id"
+fi
+
+load_image_state
+previous_image="$(active_image "$TARGET_IMAGE")"
+
+if [[ "$local_build" == true ]]; then
   echo "Собираю локальный образ $TARGET_IMAGE"
   compose_image "$TARGET_IMAGE" build --pull
-else
-  if ! $SUDO docker image inspect "$TARGET_IMAGE" >/dev/null 2>&1; then
-    echo "Получаю образ $TARGET_IMAGE"
-    $SUDO docker pull "$TARGET_IMAGE"
-  fi
+elif ! $SUDO docker image inspect -- "$TARGET_IMAGE" >/dev/null 2>&1; then
+  echo "Получаю образ $TARGET_IMAGE"
+  $SUDO docker pull -- "$TARGET_IMAGE"
 fi
 
 compose_image "$TARGET_IMAGE" config --quiet
@@ -51,7 +45,6 @@ available_kb="$(df -Pk "$PROJECT_DIR" | awk 'NR==2 {print $4}')"
 
 database_path="$PROJECT_DIR/cache/musicbot.db"
 backup_dir="$PROJECT_DIR/backups"
-state_dir="$PROJECT_DIR/.deploy"
 $SUDO install -d -m 0700 "$backup_dir" "$state_dir"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 if $SUDO test -f "$database_path"; then
@@ -60,44 +53,28 @@ if $SUDO test -f "$database_path"; then
   $SUDO chmod 0600 "$backup_dir/musicbot-$timestamp.db"
 fi
 
-previous_image=""
-if $SUDO test -f "$state_dir/current-image"; then
-  previous_image="$($SUDO cat "$state_dir/current-image")"
-else
-  container_id="$(compose_image "$TARGET_IMAGE" ps -q music_bot 2>/dev/null || true)"
-  if [[ -n "$container_id" ]]; then
-    previous_image="$($SUDO docker inspect --format '{{.Config.Image}}' "$container_id")"
+release_image="$(pin_image "$TARGET_IMAGE")"
+next_previous="$previous_image"
+if [[ "$release_image" == "$previous_image" ]]; then
+  next_previous=""
+  if [[ -n "$state_previous" ]]; then next_previous="$(pin_image "$state_previous")"; fi
+fi
+[[ "$next_previous" != "$release_image" ]] || next_previous=""
+
+if start_image "$release_image"; then
+  if save_image_state "$release_image" "$next_previous"; then
+    echo "Развёрнут образ $TARGET_IMAGE ($release_image)."
+    if [[ -n "$next_previous" ]]; then echo "Rollback: ./rollback.sh"; fi
+    exit 0
   fi
+  echo "Не удалось сохранить состояние деплоя." >&2
 fi
 
-rollback() {
-  [[ -n "$previous_image" ]] || { echo "Предыдущий образ неизвестен; rollback невозможен." >&2; return; }
-  echo "Возвращаю $previous_image" >&2
-  compose_image "$previous_image" up -d --no-build --remove-orphans || true
-}
-trap 'echo "Ошибка deploy.sh на строке $LINENO" >&2; rollback' ERR
-
-compose_image "$TARGET_IMAGE" up -d --no-build --remove-orphans
-container_id="$(compose_image "$TARGET_IMAGE" ps -q music_bot)"
-[[ -n "$container_id" ]] || { echo "Контейнер не создан." >&2; exit 1; }
-
-health="starting"
-for _ in $(seq 1 30); do
-  running="$($SUDO docker inspect --format '{{.State.Running}}' "$container_id")"
-  health="$($SUDO docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container_id")"
-  [[ "$running" == true ]] || { echo "Контейнер остановился." >&2; exit 1; }
-  [[ "$health" == healthy ]] && break
-  [[ "$health" == unhealthy ]] && { echo "Healthcheck завершился ошибкой." >&2; exit 1; }
-  sleep 2
-done
-[[ "$health" == healthy ]] || { echo "Healthcheck не стал healthy: $health" >&2; exit 1; }
-
-trap - ERR
-if [[ -n "$previous_image" && "$previous_image" != "$TARGET_IMAGE" ]]; then
-  printf '%s\n' "$previous_image" | $SUDO tee "$state_dir/previous-image" >/dev/null
+if [[ -z "$previous_image" ]]; then
+  echo "Предыдущий образ неизвестен; rollback невозможен." >&2
+elif start_image "$previous_image"; then
+  echo "Rollback выполнен: $previous_image." >&2
+else
+  echo "Автоматический rollback не удался: $previous_image." >&2
 fi
-printf '%s\n' "$TARGET_IMAGE" | $SUDO tee "$state_dir/current-image" >/dev/null
-$SUDO chmod 0600 "$state_dir"/*-image 2>/dev/null || true
-compose_image "$TARGET_IMAGE" ps
-echo "Развёрнут неизменяемый образ: $TARGET_IMAGE"
-echo "Rollback: ./rollback.sh"
+exit 1
