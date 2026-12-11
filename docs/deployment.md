@@ -2,7 +2,8 @@
 
 ## One-time bootstrap
 
-The supported deployment target is a Debian or Ubuntu server with root or `sudo` access.
+The supported deployment target is a Debian or Ubuntu server with root or
+`sudo` access.
 
 ```bash
 chmod +x bootstrap.sh deploy.sh rollback.sh
@@ -11,21 +12,39 @@ chmod +x bootstrap.sh deploy.sh rollback.sh
 
 The bootstrap script:
 
-- installs Docker Engine and Docker Compose when needed;
-- asks for `BOT_TOKEN` and an optional cookies file;
-- creates the persistent `downloads/` and `cache/` directories;
-- creates `.env`, cookies, and persistent application directories;
-- validates an installed SSH public key before disabling password authentication.
+- Installs Docker Engine and Docker Compose when needed.
+- Creates `.env` with `BOT_TOKEN` if it does not exist.
+- Creates the persistent `downloads/` and `cache/` directories.
+- Creates any missing `cookies.txt`, `vk-cookies.txt`, and `yandex-cookies.txt`
+  next to `docker-compose.yml`.
 
-If the deployment user already has a non-empty `~/.ssh/authorized_keys`, the script validates the effective `sshd` configuration and disables password authentication. Without a preinstalled key, SSH hardening is skipped to avoid locking the user out.
+New cookie files are owned by `10001:10001` with mode `0600`. Existing cookie
+files are left unchanged and must already be readable by the bot. Compose
+mounts all three files read-only, even if a provider is unused. The VK and
+Yandex files can be empty until you need them.
 
-For a non-interactive bootstrap, provide the token and optional cookies path:
+For a non-interactive bootstrap, provide the token and optionally a YouTube
+cookie export. `COOKIES_FILE` is used only if `cookies.txt` does not exist:
 
 ```bash
 BOT_TOKEN='123456:...' COOKIES_FILE='/tmp/cookies.txt' ./bootstrap.sh
 ```
 
-Run the bootstrap only for initial host provisioning. Regular deployments never modify `.env` or cookies.
+Run bootstrap for initial host provisioning, or rerun it to create missing
+cookie files on an existing installation. `deploy.sh` checks that the required
+files and directories exist before building or pulling an image. Deployments
+never modify `.env` or cookies.
+
+## Optional key-only SSH authentication
+
+Bootstrap leaves SSH authentication settings and the SSH service alone. It
+also disables APT's `needrestart` hook for its package installs.
+
+Configure key-only SSH separately if you want it. Keep your current session
+open and verify a successful key-based login in a separate session before
+disabling password or keyboard-interactive authentication. Do not count a
+login that fell back to a password. Keep the original session open until a
+new key-based login succeeds after the change.
 
 ## Updating an installation
 
@@ -36,7 +55,9 @@ git pull --ff-only origin main
 ./deploy.sh
 ```
 
-If files are uploaded through SFTP, upload the updated tracked files without overwriting `.env`, `cookies.txt`, `cache/`, `downloads/`, or `backups/`, then run:
+If files are uploaded through SFTP, upload the updated tracked files without
+overwriting `.env`, `cookies.txt`, `vk-cookies.txt`, `yandex-cookies.txt`,
+`cache/`, `downloads/`, or `backups/`, then run:
 
 ```bash
 cd /path/to/e6akl4k
@@ -70,8 +91,6 @@ sudo install -o 10001 -g 10001 -m 0600 "$HOME/cookies.txt" ./cookies.txt
 ```
 
 The source file is stored with `0600` permissions and mounted read-only. Every `yt-dlp` operation uses an isolated temporary copy, so concurrent processes cannot corrupt the original file.
-
-The VK cookies file must exist next to `docker-compose.yml`; an empty `vk-cookies.txt` disables VK Music links, and the bot answers them with a message that the administrator needs to connect a VK session.
 
 If the bot check returns, replace the mounted file explicitly and run the deployment again. `deploy.sh` itself never overwrites it.
 
