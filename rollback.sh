@@ -7,17 +7,30 @@ load_image_state
 
 previous="$(pin_image "$state_previous")"
 current="$(active_image "$previous")"
+recovery_image="$current"
 if [[ "$current" == "$previous" && -n "$state_current" ]]; then
   current="$(pin_image "$state_current")"
 fi
 [[ "$current" != "$previous" ]] || current=""
 
+restore_current() {
+  if [[ -z "$recovery_image" || "$recovery_image" == "$previous" ]]; then
+    echo "Нет другого известного рабочего образа для восстановления." >&2
+  elif start_image "$recovery_image"; then
+    echo "Возвращён рабочий образ: $recovery_image." >&2
+  else
+    echo "Восстановить рабочий образ не удалось: $recovery_image." >&2
+  fi
+}
+
 if ! start_image "$previous"; then
   echo "Rollback не удался: $previous." >&2
+  restore_current
   exit 1
 fi
 if ! save_image_state "$previous" "$current"; then
-  echo "Образ $previous работает, но не удалось сохранить состояние rollback." >&2
+  echo "Не удалось сохранить состояние rollback на $previous." >&2
+  restore_current
   exit 1
 fi
 echo "Выполнен rollback на $previous."

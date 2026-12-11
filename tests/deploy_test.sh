@@ -198,7 +198,15 @@ printf '%s\n' "$stale" > "$SIM/images/fixture:old"
 export RECOVERY=unhealthy
 run rollback
 (( rc != 0 )) || fail 'unhealthy manual rollback returned success'
+expect_live "$new" healthy
 [[ $(sudo cat "$state/images" 2>/dev/null || true) == "$saved" ]] || fail 'failed manual rollback changed the saved pair'
+export RECOVERY=healthy
+touch "$SIM/fail-state-commit"
+run rollback
+(( rc != 0 )) || fail 'manual rollback returned success after a failed state write'
+expect_live "$new" healthy
+[[ $(sudo cat "$state/images" 2>/dev/null || true) == "$saved" ]] || fail 'failed manual rollback state write changed the saved pair'
+rm -- "$SIM/fail-state-commit"
 export RECOVERY=healthy
 run rollback
 (( rc == 0 )) || fail 'manual rollback failed'

@@ -98,7 +98,9 @@ manual rollback replaces `.deploy/images`. The first line is the current image,
 and the second is the previous image if there is one. Failed releases and
 automatic recovery leave the file unchanged. The scripts read the old
 `.deploy/current-image` and `.deploy/previous-image` files until the first
-successful operation writes the new file.
+successful operation writes the new file. On a failed manual rollback the script
+tries to restore the image that was healthy before the rollback and still
+returns a nonzero exit status.
 
 Both images are retained under local `musicbot:retained-*` tags so a build
 cannot overwrite them. `sudo docker image prune` without `-a` only removes
