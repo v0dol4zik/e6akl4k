@@ -2,12 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"html"
-	"log"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -117,44 +113,6 @@ func (s *inlineService) cachedFileID(key string) string {
 		return entry.FileID
 	}
 	return ""
-}
-
-func inlineCachePath(downloadDir string) string {
-	if cacheDir := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); cacheDir != "" {
-		return filepath.Join(cacheDir, "inline-audio-cache.json")
-	}
-	return filepath.Join(downloadDir, "inline-audio-cache.json")
-}
-
-// migrateLegacyInlineCache imports the file_id map that inline mode kept in a JSON file before
-// the SQLite cache and renames the file, so it is read only once.
-func migrateLegacyInlineCache(ctx context.Context, state *store, path string, ttl time.Duration) error {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	legacy := make(map[string]string)
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &legacy); err != nil {
-			return err
-		}
-	}
-	for key, fileID := range legacy {
-		if _, ok := state.cachedAudio(ctx, key, ttl); ok {
-			continue
-		}
-		if err := state.putCachedAudio(ctx, cachedAudio{Key: key, FileID: fileID, Format: inlineFormat, Quality: inlineQuality}); err != nil {
-			return err
-		}
-	}
-	if err := os.Rename(path, path+".migrated"); err != nil {
-		return err
-	}
-	log.Printf("Inline-кэш из %s перенесён в SQLite: %d записей", path, len(legacy))
-	return nil
 }
 
 func (s *inlineService) storeCandidate(candidate inlineCandidate) (string, error) {

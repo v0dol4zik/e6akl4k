@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode"
 
+	"musicbot/src/internal/extractors"
 	"musicbot/src/internal/locale"
 )
 
@@ -782,6 +783,24 @@ func (d *downloader) probe(ctx context.Context, url string, extra ...string) (*m
 
 func (d *downloader) runDownload(ctx context.Context, url, format, quality, sessionDir, manifest string, selected []int, playlist bool, progress downloadProgress, total int) (string, error) {
 	started := time.Now()
+	vkMP3 := vkFixedMP3(url, format, quality)
+	var postprocessorArgs []string
+	if !vkMP3 && constantBitrate(format, quality) {
+		dir, err := os.MkdirTemp(d.downloadDir, ".mp3-bitrate-*")
+		if err != nil {
+			return "", err
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "e6akl4k", "yt_dlp_plugins", "postprocessor")
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			return "", err
+		}
+		if err := os.WriteFile(filepath.Join(path, "mp3_bitrate.py"), extractors.MP3Bitrate, 0o600); err != nil {
+			return "", err
+		}
+		// Check the original stream before ExtractAudio and the after_move manifest.
+		postprocessorArgs = []string{"--plugin-dirs", dir, "--use-postprocessor", "MusicBotMP3Bitrate:bitrate=" + quality}
+	}
 	template := "after_move:%(.{id,title,track,artist,uploader,channel,duration,duration_string,filepath,ext,playlist_index,extractor,extractor_key,webpage_url})j"
 	// argsFor downloads the given playlist items and logs each start to progressFile.
 	argsFor := func(items []int, progressFile string) []string {
@@ -808,7 +827,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		if !vkSingle || format != "mp3" {
 			args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
 		}
-		if !vkFixedMP3(url, format, quality) {
+		if !vkMP3 {
+			args = append(args, postprocessorArgs...)
 			args = append(args, "--extract-audio")
 			args = append(args, audioFormatArgs(format, quality)...)
 			if format == "m4a" {

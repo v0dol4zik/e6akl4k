@@ -331,11 +331,27 @@ func vkFixedMP3(rawURL, format, quality string) bool {
 func (d *downloader) encodeVKMP3(ctx context.Context, path, quality string) (string, error) {
 	out := path + ".encoded.mp3"
 	bin := firstNonEmpty(d.ffmpegBin, "ffmpeg")
+	// Let FFmpeg retain a supported sample rate instead of clamping the bitrate.
+	rates := "32000|44100|48000"
+	if quality == "128" {
+		rates = "16000|22050|24000|" + rates
+	}
 	cmd := exec.CommandContext(ctx, bin, "-nostdin", "-loglevel", "error", "-n", "-i", path,
-		"-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", quality+"k", out)
+		"-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", quality+"k",
+		"-af", "aformat=sample_rates="+rates, out)
 	if err := cmd.Run(); err != nil {
 		_ = os.Remove(out)
 		return "", fmt.Errorf("не удалось перекодировать VK в MP3 %s: %w", quality, err)
+	}
+	// A mislabeled VK file could also be reused by a generic fingerprint lookup.
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	probe := filepath.Join(filepath.Dir(bin), "ffprobe")
+	stream, err := exec.CommandContext(probeCtx, probe, "-v", "error", "-select_streams", "a:0",
+		"-show_entries", "stream=codec_name,bit_rate", "-of", "csv=p=0", out).Output()
+	if err != nil || strings.TrimSpace(string(stream)) != "mp3,"+quality+"000" {
+		_ = os.Remove(out)
+		return "", fmt.Errorf("не удалось подтвердить битрейт VK MP3 %s", quality)
 	}
 	return out, nil
 }

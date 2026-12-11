@@ -691,17 +691,28 @@ ON CONFLICT(user_id,notice) DO UPDATE SET dismissed=1`, userID, notice)
 	return err
 }
 
+const mp3BitrateCacheSuffix = ":bitrate-v1"
+
+// Version only explicit MP3 in SQLite; history and callers keep their logical keys.
+func audioStorageKey(key string) string {
+	if strings.HasSuffix(key, ":mp3:128") || strings.HasSuffix(key, ":mp3:320") {
+		return key + mp3BitrateCacheSuffix
+	}
+	return key
+}
+
 func (s *store) cachedAudio(ctx context.Context, key string, ttl time.Duration) (cachedAudio, bool) {
-	var entry cachedAudio
+	entry := cachedAudio{Key: key}
+	storageKey := audioStorageKey(key)
 	var updated int64
-	err := s.db.QueryRowContext(ctx, `SELECT cache_key,file_id,title,artist,duration,format,quality,size,media_type,source,updated_at
-FROM audio_cache WHERE cache_key=?`, key).Scan(&entry.Key, &entry.FileID, &entry.Title, &entry.Artist, &entry.Duration, &entry.Format, &entry.Quality, &entry.Size, &entry.MediaType, &entry.Source, &updated)
+	err := s.db.QueryRowContext(ctx, `SELECT file_id,title,artist,duration,format,quality,size,media_type,source,updated_at
+FROM audio_cache WHERE cache_key=?`, storageKey).Scan(&entry.FileID, &entry.Title, &entry.Artist, &entry.Duration, &entry.Format, &entry.Quality, &entry.Size, &entry.MediaType, &entry.Source, &updated)
 	if err != nil {
 		return cachedAudio{}, false
 	}
 	entry.UpdatedAt = time.Unix(updated, 0)
 	if ttl > 0 && time.Since(entry.UpdatedAt) > ttl {
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM audio_cache WHERE cache_key=?`, key)
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM audio_cache WHERE cache_key=?`, storageKey)
 		return cachedAudio{}, false
 	}
 	return entry, true
@@ -715,14 +726,15 @@ func (s *store) putCachedAudio(ctx context.Context, entry cachedAudio) error {
 	if mediaType == "" {
 		mediaType = "audio"
 	}
+	storageKey := audioStorageKey(entry.Key)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO audio_cache(cache_key,file_id,title,artist,duration,format,quality,size,media_type,source,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch()) ON CONFLICT(cache_key) DO UPDATE SET file_id=excluded.file_id,title=excluded.title,
 artist=excluded.artist,duration=excluded.duration,format=excluded.format,quality=excluded.quality,size=excluded.size,media_type=excluded.media_type,source=excluded.source,updated_at=excluded.updated_at`,
-		entry.Key, entry.FileID, entry.Title, entry.Artist, entry.Duration, entry.Format, entry.Quality, entry.Size, mediaType, entry.Source)
+		storageKey, entry.FileID, entry.Title, entry.Artist, entry.Duration, entry.Format, entry.Quality, entry.Size, mediaType, entry.Source)
 	if err != nil {
 		return err
 	}
-	if err := s.putAudioFingerprint(ctx, entry.Key, entry.Artist, entry.Title, entry.Duration); err != nil {
+	if err := s.putAudioFingerprint(ctx, storageKey, entry.Artist, entry.Title, entry.Duration); err != nil {
 		// A failed fingerprint never blocks the main cache entry; lookups just lose the fuzzy path.
 		log.Printf("Не удалось сохранить отпечаток трека для ключа %q: %v", entry.Key, err)
 	}
@@ -730,7 +742,7 @@ artist=excluded.artist,duration=excluded.duration,format=excluded.format,quality
 }
 
 func (s *store) deleteCachedAudio(ctx context.Context, key string) {
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM audio_cache WHERE cache_key=?`, key)
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM audio_cache WHERE cache_key=?`, audioStorageKey(key))
 }
 
 // fingerprintCandidate is one cache key registered for a track's artist+title hash.
@@ -756,10 +768,9 @@ VALUES(?,?,?,unixepoch()) ON CONFLICT(fingerprint,cache_key) DO UPDATE SET durat
 	return err
 }
 
-// audioFingerprintKeys returns cache keys registered for the artist+title hash.
-// The same track can legitimately be registered under several keys; callers verify
-// the cached entry and duration before trusting a candidate.
-func (s *store) audioFingerprintKeys(ctx context.Context, artist, title string) []fingerprintCandidate {
+// audioFingerprintKeys returns logical keys for the requested encoding before limiting candidates.
+// Callers still verify the cached entry and duration before trusting a candidate.
+func (s *store) audioFingerprintKeys(ctx context.Context, artist, title, format, quality string) []fingerprintCandidate {
 	if s == nil || s.db == nil {
 		return nil
 	}
@@ -767,7 +778,12 @@ func (s *store) audioFingerprintKeys(ctx context.Context, artist, title string) 
 	if fingerprint == "" {
 		return nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT cache_key,duration_seconds FROM audio_fingerprints WHERE fingerprint=? ORDER BY updated_at DESC LIMIT 8`, fingerprint)
+	suffix := audioStorageKey(":" + strings.ToLower(format) + ":" + strings.ToLower(quality))
+	rows, err := s.db.QueryContext(ctx, `SELECT f.cache_key,f.duration_seconds
+FROM audio_fingerprints f JOIN audio_cache c ON c.cache_key=f.cache_key
+WHERE f.fingerprint=? AND c.format=? COLLATE NOCASE AND c.quality=? COLLATE NOCASE
+  AND substr(c.cache_key,-length(?))=?
+ORDER BY f.updated_at DESC LIMIT 8`, fingerprint, format, quality, suffix, suffix)
 	if err != nil {
 		return nil
 	}
@@ -778,6 +794,7 @@ func (s *store) audioFingerprintKeys(ctx context.Context, artist, title string) 
 		if err := rows.Scan(&candidate.CacheKey, &candidate.DurationSeconds); err != nil || candidate.CacheKey == "" {
 			continue
 		}
+		candidate.CacheKey = strings.TrimSuffix(candidate.CacheKey, mp3BitrateCacheSuffix)
 		candidates = append(candidates, candidate)
 	}
 	return candidates

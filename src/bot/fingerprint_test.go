@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -90,14 +91,14 @@ func TestAudioFingerprintStoreRoundtrip(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	candidates := state.audioFingerprintKeys(ctx, "daft punk", "get lucky")
+	candidates := state.audioFingerprintKeys(ctx, "daft punk", "get lucky", "mp3", "320")
 	if len(candidates) != 1 || candidates[0].CacheKey != entry.Key {
 		t.Fatalf("fingerprint lookup = %#v", candidates)
 	}
 	if candidates[0].DurationSeconds != 194 {
 		t.Fatalf("stored duration_seconds = %d, want 194", candidates[0].DurationSeconds)
 	}
-	if candidates = state.audioFingerprintKeys(ctx, "Daft Punk", "Get Lucky (Live)"); candidates != nil {
+	if candidates = state.audioFingerprintKeys(ctx, "Daft Punk", "Get Lucky (Live)", "mp3", "320"); candidates != nil {
 		t.Fatalf("(Live) must not be matched by the studio fingerprint: %#v", candidates)
 	}
 }
@@ -134,6 +135,52 @@ func TestCachedResultHitsByFingerprint(t *testing.T) {
 	longer.Preview.DurationSeconds, longer.Preview.Duration = 240, "4:00"
 	if result, ok := application.cachedResult(context.Background(), longer, "mp3", "320"); ok {
 		t.Fatalf("a different cut must not be served from the fingerprint cache: %#v", result)
+	}
+}
+
+func TestFingerprintFiltersBeforeLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, format, quality string
+	}{
+		{"format", "flac", "128"}, {"quality", "mp3", "320"}, {"legacy", "mp3", "128"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer state.Close()
+			entry := cachedAudio{Key: "youtube:aaaaaaaaaaa:mp3:128", FileID: "compatible", Title: "Song", Artist: "Artist", Duration: "3:20", Format: "mp3", Quality: "128"}
+			if err := state.putCachedAudio(ctx, entry); err != nil {
+				t.Fatal(err)
+			}
+			// A compatible row must survive eight newer incompatible aliases.
+			if _, err := state.db.Exec(`UPDATE audio_fingerprints SET updated_at=unixepoch()-1`); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 8 {
+				other := entry
+				other.Key = fmt.Sprintf("url:other%d:mp3:128", i)
+				other.Format, other.Quality, other.FileID = tc.format, tc.quality, "ineligible"
+				if tc.name == "legacy" {
+					if _, err := state.db.Exec(`INSERT INTO audio_cache(cache_key,file_id,format,quality,updated_at) VALUES(?,?,?,?,unixepoch())`,
+						other.Key, other.FileID, other.Format, other.Quality); err != nil {
+						t.Fatal(err)
+					}
+					if err := state.putAudioFingerprint(ctx, other.Key, other.Artist, other.Title, other.Duration); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := state.putCachedAudio(ctx, other); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a := &app{store: state, cfg: config{CacheTTL: time.Hour}}
+			item := pendingURL{URL: "https://youtu.be/bbbbbbbbbbb", Preview: mediaPreview{Title: "Song", Artist: "Artist", DurationSeconds: 200}}
+			if result, ok := a.cachedResult(ctx, item, "mp3", "128"); !ok || result.Cached.FileID != "compatible" {
+				t.Fatalf("wanted compatible fingerprint hit, got %+v", result.Cached)
+			}
+		})
 	}
 }
 

@@ -121,35 +121,60 @@ func TestInlineCancelIsBoundToUserAndMessage(t *testing.T) {
 	}
 }
 
-func TestLegacyInlineCacheIsMigratedOnce(t *testing.T) {
-	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+func TestCacheVersionBypassesLegacyExplicitMP3(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.db")
+	state, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		format, quality string
+		wantLegacy      string
+	}{
+		{"mp3", "128", ""}, {"mp3", "320", ""}, {"mp3", "best", "old-file"},
+		{"flac", "best", "old-file"}, {"m4a", "best", "old-file"}, {"ogg", "best", "old-file"},
+	}
+	for _, tc := range cases {
+		key := "youtube:aaaaaaaaaaa:" + tc.format + ":" + tc.quality
+		if _, err := state.db.Exec(`INSERT INTO audio_cache(cache_key,file_id,format,quality,source,updated_at) VALUES(?,'old-file',?,?,'youtube.com',unixepoch())`, key, tc.format, tc.quality); err != nil {
+			state.Close()
+			t.Fatal(err)
+		}
+	}
+	// Reopen as on an upgrade where the existing VK migration has not run yet.
+	_, err = state.db.Exec(`DELETE FROM metadata WHERE name='vk_fixed_mp3_cache_v1'`)
+	state.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err = openStore(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer state.Close()
-	ctx := context.Background()
-	if err := state.putCachedAudio(ctx, cachedAudio{Key: "youtube:kept:mp3:320", FileID: "newer-file", Format: "mp3", Quality: "320"}); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(t.TempDir(), "inline-audio-cache.json")
-	if err := os.WriteFile(path, []byte(`{"youtube:old:mp3:320":"old-file","youtube:kept:mp3:320":"stale-file"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := migrateLegacyInlineCache(ctx, state, path, time.Hour); err != nil {
-		t.Fatal(err)
-	}
 	service := newInlineService(state, time.Hour)
-	if got := service.cachedFileID("youtube:old:mp3:320"); got != "old-file" {
-		t.Fatalf("migrated file ID = %q", got)
-	}
-	if got := service.cachedFileID("youtube:kept:mp3:320"); got != "newer-file" {
-		t.Fatalf("the migration replaced a newer entry: %q", got)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("legacy cache was not renamed: %v", err)
-	}
-	if err := migrateLegacyInlineCache(ctx, state, path, time.Hour); err != nil {
-		t.Fatalf("a second start failed: %v", err)
+	for _, tc := range cases {
+		key := "youtube:aaaaaaaaaaa:" + tc.format + ":" + tc.quality
+		if got := service.cachedFileID(key); got != tc.wantLegacy {
+			t.Errorf("legacy cache %s: got %q, want %q", key, got, tc.wantLegacy)
+		}
+		if err := state.putCachedAudio(ctx, cachedAudio{Key: key, FileID: "new-file", Format: tc.format, Quality: tc.quality}); err != nil {
+			t.Fatal(err)
+		}
+		if got := service.cachedFileID(key); got != "new-file" {
+			t.Errorf("refilled cache %s: got %q", key, got)
+		}
+		state.deleteCachedAudio(ctx, key)
+		if got := service.cachedFileID(key); got != "" {
+			t.Errorf("deleted cache %s: got %q", key, got)
+		}
+		if tc.wantLegacy == "" {
+			var legacyID string
+			if err := state.db.QueryRow(`SELECT file_id FROM audio_cache WHERE cache_key=?`, key).Scan(&legacyID); err != nil || legacyID != "old-file" {
+				t.Errorf("old cache %s must be bypassed, not removed: got %q, %v", key, legacyID, err)
+			}
+		}
 	}
 }
 
