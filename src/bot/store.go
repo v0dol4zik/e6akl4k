@@ -173,6 +173,8 @@ CREATE TABLE IF NOT EXISTS telegram_updates (
   update_id INTEGER PRIMARY KEY,
   payload BLOB NOT NULL,
   status TEXT NOT NULL DEFAULT 'pending',
+  priority INTEGER NOT NULL DEFAULT 0,
+  dispatched INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -246,6 +248,8 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 		return err
 	}
 	for _, statement := range []string{
+		`ALTER TABLE telegram_updates ADD COLUMN priority INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE telegram_updates ADD COLUMN dispatched INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE audio_cache ADD COLUMN media_type TEXT NOT NULL DEFAULT 'audio'`,
 		`ALTER TABLE audio_cache ADD COLUMN source TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE users ADD COLUMN language_auto INTEGER NOT NULL DEFAULT 0`,
@@ -263,6 +267,9 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 		}
 	}
 	if _, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS download_history_user_id ON download_history(user_id, id)`); err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS telegram_updates_dispatch ON telegram_updates(status,priority,dispatched,update_id)`); err != nil {
 		return err
 	}
 	return s.invalidateLegacyVKBitrateCache(ctx)
@@ -929,13 +936,43 @@ func (s *store) persistUpdate(ctx context.Context, update tgbotapi.Update) (bool
 	if err != nil {
 		return false, err
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO telegram_updates(update_id,payload,status,created_at,updated_at)
-VALUES(?,?,'pending',unixepoch(),unixepoch())`, update.UpdateID, payload)
+	result, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO telegram_updates(update_id,payload,status,priority,created_at,updated_at)
+VALUES(?,?,'pending',?,unixepoch(),unixepoch())`, update.UpdateID, payload, priorityUpdate(update))
 	if err != nil {
 		return false, err
 	}
 	rows, err := result.RowsAffected()
 	return rows == 1, err
+}
+
+// Each lane has exactly one feeder. Mark its next update before handing it to a
+// worker; interrupted or failed deliveries are restored at process startup.
+func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (tgbotapi.Update, bool, error) {
+	var payload []byte
+	var updateID int
+	err := s.db.QueryRowContext(ctx, `SELECT update_id,payload FROM telegram_updates
+WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 1`, priority).Scan(&updateID, &payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return tgbotapi.Update{}, false, nil
+	}
+	if err != nil {
+		return tgbotapi.Update{}, false, err
+	}
+	var update tgbotapi.Update
+	if err = json.Unmarshal(payload, &update); err != nil {
+		return update, false, err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE telegram_updates SET dispatched=1 WHERE update_id=?`, updateID)
+	return update, err == nil, err
+}
+
+func (s *store) restorePersistedUpdates(ctx context.Context) error {
+	// Reclassify rows written by an older binary, which always had one lane.
+	_, err := s.db.ExecContext(ctx, `UPDATE telegram_updates SET dispatched=0,
+priority=(coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'cancel_download:*'
+OR coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'inline_cancel:*')
+WHERE status='pending'`)
+	return err
 }
 
 func (s *store) pendingUpdates(ctx context.Context) ([]tgbotapi.Update, error) {

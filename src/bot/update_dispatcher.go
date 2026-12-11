@@ -111,10 +111,11 @@ func (d *updateDispatcher) close() {
 	d.mu.Unlock()
 }
 
+func priorityUpdate(update tgbotapi.Update) bool {
+	return update.CallbackQuery != nil && (strings.HasPrefix(update.CallbackQuery.Data, "cancel_download:") || strings.HasPrefix(update.CallbackQuery.Data, "inline_cancel:"))
+}
+
 func updateOwnerKey(update tgbotapi.Update) int64 {
-	if update.CallbackQuery != nil && (strings.HasPrefix(update.CallbackQuery.Data, "cancel_download:") || strings.HasPrefix(update.CallbackQuery.Data, "inline_cancel:")) {
-		return -int64(update.UpdateID) - 1
-	}
 	if update.InlineQuery != nil {
 		// Inline queries arrive on every keystroke and must not wait for one another or for the
 		// user's download: a newer query cancels the older one through inlineService.beginQuery.

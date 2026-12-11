@@ -221,7 +221,7 @@ func TestHealthTracksTelegramPolling(t *testing.T) {
 		}
 	}
 	check(false)
-	updates := startUpdatePoller(ctx, bot, state, status)
+	updates := startUpdatePoller(ctx, bot, state, status, nil)
 	defer func() { cancel(); <-updates }()
 	first := <-requests
 	second := <-requests

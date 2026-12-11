@@ -157,73 +157,95 @@ func main() {
 	} else {
 		log.Print("CACHE_CHAT_ID/INLINE_CACHE_CHAT_ID не задан: inline-режим отключён")
 	}
-	var handlers sync.WaitGroup
-	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
-	for i := 0; i < cfg.UpdateWorkers; i++ {
-		handlers.Add(1)
-		go func() {
-			defer handlers.Done()
-			for {
-				key, job, ok := dispatcher.take()
-				if !ok {
-					return
-				}
-				success := application.handleUpdate(job.update)
-				if job.complete != nil {
-					job.complete(success)
-				}
-				dispatcher.done(key)
-			}
-		}()
-	}
-	persistedComplete := func(updateID int) func(bool) {
-		return func(success bool) {
-			if err := state.finishUpdate(context.Background(), updateID, success); err != nil {
-				log.Printf("Завершить сохранённый update %d: %v", updateID, err)
-			}
-		}
-	}
 	if cfg.DropPendingUpdates {
 		if err := state.discardPendingUpdates(ctx); err != nil {
 			log.Fatalf("Сбросить локальную очередь Telegram updates: %v", err)
 		}
 	}
-	pendingUpdates, err := state.pendingUpdates(ctx)
-	if err != nil {
-		log.Fatalf("Прочитать незавершённые Telegram updates: %v", err)
+	if err := state.restorePersistedUpdates(ctx); err != nil {
+		log.Fatalf("Восстановить незавершённые Telegram updates: %v", err)
 	}
-	for _, pending := range pendingUpdates {
-		if !dispatcher.submit(ctx, pending, persistedComplete(pending.UpdateID)) {
-			break
+	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
+	process := func(update tgbotapi.Update) {
+		success := application.handleUpdate(update)
+		if err := state.finishUpdate(context.Background(), update.UpdateID, success); err != nil {
+			log.Printf("Завершить сохранённый update %d: %v", update.UpdateID, err)
 		}
 	}
-	if len(pendingUpdates) > 0 {
-		log.Printf("Восстановлено незавершённых Telegram updates: %d", len(pendingUpdates))
-	}
-	updates := startUpdatePoller(ctx, bot, state, application.pollStatus)
-	for {
-		select {
-		case <-ctx.Done():
-			dispatcher.close()
-			finished := make(chan struct{})
-			go func() {
-				handlers.Wait()
-				close(finished)
-			}()
-			select {
-			case <-finished:
-			case <-time.After(cfg.ShutdownTimeout):
-				log.Printf("Не все обработчики успели завершиться за %s", cfg.ShutdownTimeout)
+	var handlers sync.WaitGroup
+	for i := 0; i < cfg.UpdateWorkers; i++ {
+		handlers.Go(func() {
+			for {
+				key, job, ok := dispatcher.take()
+				if !ok {
+					return
+				}
+				process(job.update)
+				dispatcher.done(key)
 			}
-			log.Print("Бот остановлен")
-			return
-		case update, ok := <-updates:
-			if !ok {
-				dispatcher.close()
-				handlers.Wait()
+		})
+	}
+	normalWake, priorityWake := make(chan struct{}, 1), make(chan struct{}, 1)
+	handlers.Go(func() {
+		defer dispatcher.close()
+		feedPersistedUpdates(ctx, state, false, normalWake, func(update tgbotapi.Update) bool {
+			return dispatcher.submit(ctx, update, nil)
+		})
+	})
+	handlers.Go(func() {
+		feedPersistedUpdates(ctx, state, true, priorityWake, func(update tgbotapi.Update) bool {
+			process(update)
+			return true
+		})
+	})
+	startUpdatePoller(ctx, bot, state, application.pollStatus, func(update tgbotapi.Update) {
+		wake := normalWake
+		if priorityUpdate(update) {
+			wake = priorityWake
+		}
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
+	})
+	<-ctx.Done()
+	finished := make(chan struct{})
+	go func() { handlers.Wait(); close(finished) }()
+	select {
+	case <-finished:
+	case <-time.After(cfg.ShutdownTimeout):
+		log.Printf("Не все обработчики успели завершиться за %s", cfg.ShutdownTimeout)
+	}
+	log.Print("Бот остановлен")
+}
+
+// A full in-memory queue must not block getUpdates: Telegram can put a cancel
+// callback in a later poll. Use SQLite as the backlog and drain the two lanes independently.
+func feedPersistedUpdates(ctx context.Context, state *store, priority bool, wake <-chan struct{}, deliver func(tgbotapi.Update) bool) {
+	for ctx.Err() == nil {
+		update, ok, err := state.takePersistedUpdate(ctx, priority)
+		if err != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			_ = dispatcher.submit(ctx, update, persistedComplete(update.UpdateID))
+			log.Printf("Прочитать очередь Telegram updates: %v", err)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		if !ok {
+			select {
+			case <-wake:
+				continue
+			case <-ctx.Done():
+				return
+			}
+		}
+		if !deliver(update) {
+			return
 		}
 	}
 }
@@ -237,8 +259,8 @@ func (s *updatePollStatus) healthy(now time.Time) bool {
 	return last != nil && now.Sub(*last) < telegramPollFreshness
 }
 
-func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, status *updatePollStatus) <-chan tgbotapi.Update {
-	result := make(chan tgbotapi.Update)
+func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, status *updatePollStatus, notify func(tgbotapi.Update)) <-chan struct{} {
+	done := make(chan struct{})
 	config := tgbotapi.UpdateConfig{
 		// The first successful poll should make readiness visible without waiting
 		// a full long-poll interval on an idle bot.
@@ -250,7 +272,7 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, 
 		},
 	}
 	go func() {
-		defer close(result)
+		defer close(done)
 		for ctx.Err() == nil {
 			updates, err := bot.GetUpdates(config)
 			if err != nil {
@@ -273,18 +295,13 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, 
 					break
 				}
 				config.Offset = update.UpdateID + 1
-				if !inserted {
-					continue
-				}
-				select {
-				case result <- update:
-				case <-ctx.Done():
-					return
+				if inserted && notify != nil {
+					notify(update)
 				}
 			}
 		}
 	}()
-	return result
+	return done
 }
 
 type slogWriter struct{}

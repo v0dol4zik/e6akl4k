@@ -392,18 +392,26 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 	if callback.From == nil {
 		return
 	}
-	if _, err := telegram.Request(a.bot, tgbotapi.NewCallback(callback.ID, "")); err != nil {
-		log.Printf("Не удалось ответить на callback: %v", err)
-	}
 	data := callback.Data
+	// Signal cancellation before making a Telegram request that might have to retry.
+	if strings.HasPrefix(data, "cancel_download:") {
+		cancelled := a.cancelActiveDownload(callback)
+		a.answerCallback(callback)
+		a.showDownloadCancel(callback, cancelled)
+		return
+	}
+	if strings.HasPrefix(data, "inline_cancel:") {
+		a.handleInlineCancel(callback)
+		a.answerCallback(callback)
+		return
+	}
+	a.answerCallback(callback)
 	if !strings.HasPrefix(data, "setlang:") {
 		a.observeLanguage(callback.From, callback.Message != nil && callback.Message.Chat != nil && callback.Message.Chat.IsPrivate(), true)
 	}
 	switch {
 	case strings.HasPrefix(data, supportNoticeCallback):
 		a.handleSupportNoticeDismiss(callback)
-	case strings.HasPrefix(data, "inline_cancel:"):
-		a.handleInlineCancel(callback)
 	case strings.HasPrefix(data, "help:"):
 		a.handleHelpSection(callback)
 	case data == "setlang:auto":
@@ -428,8 +436,6 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handleHistoryChoice(callback)
 	case strings.HasPrefix(data, "cancel:"):
 		a.handlePendingCancel(callback)
-	case strings.HasPrefix(data, "cancel_download:"):
-		a.handleDownloadCancel(callback)
 	case strings.HasPrefix(data, "delivery:"):
 		a.handleDeliveryChoice(callback)
 	case strings.HasPrefix(data, "pick:"):
@@ -1186,19 +1192,31 @@ func (a *app) downloadRangeInSlot(ctx context.Context, url, format, quality stri
 	return a.downloader.downloadRangeWithPreview(ctx, url, format, quality, start, end, preview, progress)
 }
 
-func (a *app) handleDownloadCancel(callback *tgbotapi.CallbackQuery) {
+func (a *app) cancelActiveDownload(callback *tgbotapi.CallbackQuery) bool {
 	key := strings.TrimPrefix(callback.Data, "cancel_download:")
-	lang := a.langOrDefault(callback.From.ID)
 	chatID := callback.From.ID
 	if callback.Message != nil && callback.Message.Chat != nil {
 		chatID = callback.Message.Chat.ID
 	}
 	download, ok := a.getActiveDownload(key, callback.From.ID, chatID)
-	if !ok {
+	if ok {
+		download.cancel()
+	}
+	return ok
+}
+
+func (a *app) answerCallback(callback *tgbotapi.CallbackQuery) {
+	if _, err := telegram.Request(a.bot, tgbotapi.NewCallback(callback.ID, "")); err != nil {
+		log.Printf("Не удалось ответить на callback: %v", err)
+	}
+}
+
+func (a *app) showDownloadCancel(callback *tgbotapi.CallbackQuery, cancelled bool) {
+	lang := a.langOrDefault(callback.From.ID)
+	if !cancelled {
 		a.sendText(callback.From.ID, locale.Text("download_already_finished", lang), "", nil)
 		return
 	}
-	download.cancel()
 	a.safeEdit(callback, locale.Text("cancelled", lang), "", nil)
 }
 

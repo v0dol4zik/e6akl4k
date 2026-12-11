@@ -708,7 +708,7 @@ func TestDeliveryCancelAbortsInFlightDocumentAndStopsNext(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("first upload never started")
 	}
-	a.handleDownloadCancel(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: "cancel_download:cancel-key", Message: &tgbotapi.Message{MessageID: 2, Chat: &tgbotapi.Chat{ID: 10}}})
+	a.handleCallback(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: "cancel_download:cancel-key", Message: &tgbotapi.Message{MessageID: 2, Chat: &tgbotapi.Chat{ID: 10}}})
 	select {
 	case report := <-done:
 		if report.Delivered != 0 || calls.Load() != 1 {
