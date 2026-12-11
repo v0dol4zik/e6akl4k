@@ -85,3 +85,9 @@ func durationsCompatible(want, have int) bool {
 	}
 	return diff <= fingerprintDurationTolerance
 }
+
+// A fuzzy match must satisfy the requested encoding as well as identifying the cut.
+func fingerprintMatches(entry cachedAudio, seconds int, format, quality string) bool {
+	return strings.EqualFold(entry.Format, format) && strings.EqualFold(entry.Quality, quality) &&
+		durationsCompatible(seconds, parseDurationSeconds(entry.Duration))
+}

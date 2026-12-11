@@ -168,3 +168,29 @@ func TestCachedResultPrefersExactKey(t *testing.T) {
 		t.Fatalf("unexpected key %q", result.CacheKey)
 	}
 }
+
+func TestFingerprintRejectsDifferentFormatOrQuality(t *testing.T) {
+	ctx := context.Background()
+	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	a := newAppWithServices(ctx, nil, nil, state, config{CacheTTL: time.Hour})
+	for _, entry := range []cachedAudio{
+		{Key: "youtube:aaaaaaaaaaa:flac:best", FileID: "f1", Format: "flac", Quality: "best", Title: "Song", Artist: "Artist", Duration: "3:00"},
+		{Key: "youtube:aaaaaaaaaaa:mp3:320", FileID: "f2", Format: "mp3", Quality: "320", Title: "Song", Artist: "Artist", Duration: "3:00"},
+	} {
+		if err := state.putCachedAudio(ctx, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item := pendingURL{URL: "https://www.youtube.com/watch?v=bbbbbbbbbbb", Preview: mediaPreview{Extractor: "youtube", SourceID: "bbbbbbbbbbb", Title: "Song", Artist: "Artist", DurationSeconds: 180}}
+	if result, ok := a.cachedResult(ctx, item, "mp3", "128"); ok {
+		t.Fatalf("wrong playlist cache match: %+v", result)
+	}
+	// The nil bot must not be used by a single-track cache miss.
+	if handled, _, _ := a.tryCachedDownload(ctx, 1, item, "mp3", "128", "en", nil); handled {
+		t.Fatal("wrong single-track cache match")
+	}
+}
