@@ -381,9 +381,9 @@ func generalCacheKey(rawURL, format, quality string) string {
 // tryCachedDownload delivers a single track through the file_id cache channel. handled is false when
 // the caller must download it the usual way; tooLarge means the track does not fit the Telegram
 // limit in this format and lighter formats were offered instead.
-func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, queued func(int), reporters ...*statusReporter) (handled, succeeded, tooLarge bool) {
+func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, queued func(int), reporters ...*statusReporter) (handled bool, deliveredKey string, tooLarge bool) {
 	if a.store == nil {
-		return false, false, false
+		return false, "", false
 	}
 	urlKey := downloadIdentity(pending.URL, format, quality)
 	keys := []string{}
@@ -421,17 +421,17 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 				if fingerprintKeys[key] {
 					a.store.increment(ctx, "fingerprint_cache_hits")
 				}
-				return true, true, false
+				return true, entry.Key, false
 			} else if !invalidCachedFileError(err) {
 				a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
 				a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-				return true, false, false
+				return true, "", false
 			}
 			a.store.deleteCachedAudio(ctx, key)
 		}
 	}
 	if a.cfg.CacheChatID == 0 {
-		return false, false, false
+		return false, "", false
 	}
 	entry, err := a.ensureCachedAudio(ctx, pending, format, quality, queued, reporters...)
 	if err != nil {
@@ -439,17 +439,17 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 			if a.store != nil {
 				a.store.increment(a.ctx, "downloads_cancelled")
 			}
-			return true, false, false
+			return true, "", false
 		}
 		var oversized fileTooLargeError
 		if errors.As(err, &oversized) {
 			a.offerLighterFormats(chatID, pending.UserID, []downloadResult{oversized.Result}, format, quality, pending.Delivery, lang, &pending)
-			return true, false, true
+			return true, "", true
 		}
 		a.reportDownloadFailure(err.Error(), sourceHost(pending.URL))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
 		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-		return true, false, false
+		return true, "", false
 	}
 	started := time.Now()
 	err = a.sendCachedAudio(chatID, entry, lang)
@@ -457,14 +457,14 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 	if err != nil {
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(ctx, entry.Key)
-			return false, false, false
+			return false, "", false
 		}
 		a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
 		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-		return true, false, false
+		return true, "", false
 	}
 	mediaOperationFromContext(ctx).delivered(ctx)
-	return true, true, false
+	return true, entry.Key, false
 }
 
 func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format, quality string, queued func(int), reporters ...*statusReporter) (cachedAudio, error) {

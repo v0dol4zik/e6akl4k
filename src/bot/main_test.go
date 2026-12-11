@@ -614,3 +614,48 @@ func TestLocalConfiguredFileLimitReachesDelivery(t *testing.T) {
 		t.Fatalf("app file limit=%d, want 524288000", limit)
 	}
 }
+
+func TestFingerprintDownloadHistoryResendsTheDeliveredFile(t *testing.T) {
+	var files []string
+	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch filepath.Base(r.URL.Path) {
+		case "getMe":
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"testbot"}}`)
+		case "sendAudio":
+			if err := r.ParseForm(); err != nil {
+				t.Error(err)
+			}
+			files = append(files, r.FormValue("audio"))
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":10,"type":"private"}}}`)
+		default:
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":10,"type":"private"}}}`)
+		}
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	ctx := context.Background()
+	a := newAppWithServices(ctx, bot, nil, state, config{CacheTTL: time.Hour})
+	entry := cachedAudio{Key: "youtube:aaaaaaaaaaa:mp3:320", FileID: "cached-file", Title: "Song", Artist: "Artist", Duration: "3:00", Format: "mp3", Quality: "320"}
+	if err := state.putCachedAudio(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	rawURL := "https://youtu.be/bbbbbbbbbbb"
+	preview := mediaPreview{Extractor: "youtube", SourceID: "bbbbbbbbbbb", Title: "Song", Artist: "Artist", DurationSeconds: 180}
+	a.restoreURL("selection", pendingURL{UserID: 10, ChatID: 10, URL: rawURL, Preview: preview, ExpiresAt: time.Now().Add(time.Minute)})
+	a.downloadForActiveUser(10, 10, "selection", "mp3", "320", "en", nil)
+	items, err := state.recentDownloads(ctx, 10, 1)
+	if err != nil || len(items) != 1 || items[0].CacheKey != entry.Key {
+		t.Fatalf("history = %+v, %v", items, err)
+	}
+	a.handleHistoryChoice(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: fmt.Sprintf("hist:%d", items[0].ID)})
+	if len(files) != 2 || files[0] != entry.FileID || files[1] != entry.FileID {
+		t.Fatalf("audio sends = %v", files)
+	}
+}

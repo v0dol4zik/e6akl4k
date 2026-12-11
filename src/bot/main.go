@@ -622,22 +622,23 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	if !pending.Preview.IsPlaylist {
 		reporter.stage(locale.Text("stage_cache", lang))
-		if handled, succeeded, tooLarge := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
+		if handled, deliveredKey, tooLarge := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
 			if status != nil {
 				a.editStatusMessage(status, locale.Text("queued", lang, "position", strconv.Itoa(position)))
 			}
 		}, reporter); handled {
-			if succeeded {
+			if deliveredKey != "" {
+				historyKey = deliveredKey
 				historyStatus = "delivered"
 				a.recordDeliveryMetrics(deliveryReport{Delivered: 1})
 			}
 			if tooLarge {
 				historyStatus = "too_large"
 			}
-			if !succeeded && downloadCtx.Err() != nil {
+			if deliveredKey == "" && downloadCtx.Err() != nil {
 				historyStatus = "cancelled"
 			}
-			if status != nil && succeeded {
+			if status != nil && deliveredKey != "" {
 				a.editStatusMessageFinal(status, locale.Text("download_finished", lang))
 			}
 			return
