@@ -1,82 +1,56 @@
 # e6akl4k
-~~~
-            ░██████             ░██       ░██    ░████   ░██
-           ░██   ░██            ░██       ░██   ░██ ██   ░██
- ░███████  ░██        ░██████   ░██    ░██░██  ░██  ██   ░██    ░██
-░██    ░██ ░███████        ░██  ░██   ░██ ░██ ░██   ██   ░██   ░██
-░█████████ ░██   ░██  ░███████  ░███████  ░██ ░█████████ ░███████
-░██        ░██   ░██ ░██   ░██  ░██   ░██ ░██      ░██   ░██   ░██
- ░███████   ░██████   ░█████░██ ░██    ░██░██      ░██   ░██    ░██
- ~~~
-## A self-hosted Telegram bot for downloading music from streaming services
->warn! this project contains [![AI code · human-maintained](assets/ai-code-badge.svg)](docs/ai-code-badge.md)
 
-[English](#english) | [Русский](#русский)
+[Russian](README.ru.md)
 
-## English
+e6akl4k is a self-hosted Telegram bot for finding and downloading music.
 
-`e6akl4k` is a self-hosted Telegram bot for finding and downloading music. It can search for tracks by name: for example, send `Lunar Abyss - Lchavasse` and the bot will show the results it found on YouTube — pick the right one, choose the download quality, and receive the finished track file.
+Bot on Telegram: [@e6akl4k_bot](https://t.me/e6akl4k_bot).
 
-Supported audio links, including Newgrounds tracks and Yandex Music tracks with a valid Yandex session, are downloaded directly from their source. The bot also handles albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, tracklist and cover export, and last.fm lists. Spotify, Apple Music, Deezer, and Tidal links are used as search hints rather than direct audio sources.
+The project is maintained by people and includes
+[AI-generated code](docs/ai-code-badge.md).
 
-Send a voice message with 5–20 seconds of music playing in the private chat: the bot will recognize the song through Shazam and send the full track as MP3 320. Recordings of 3 to 60 seconds and up to 2 MiB are accepted. If the YouTube match is uncertain, the bot will offer versions to choose from. Docker includes recognition support; [native setup](docs/configuration.md#music-recognition) uses Python and `requirements-shazam.txt`, with no Shazam API key.
+## Usage
 
-Try an existing instance: [@e6akl4k_bot](https://t.me/e6akl4k_bot)
+- Send a query such as `Lunar Abyss - Lchavasse` in a private chat. Pick a
+  YouTube result, then choose the format and quality when prompted.
+- Send a supported link to download audio from its source, such as YouTube or
+  Newgrounds. Yandex Music downloads require a valid session. Track links from
+  Spotify, Apple Music, Deezer, and Tidal are used to find matches on YouTube,
+  not to download from those services.
+- Send a private voice message with 5 to 20 seconds of music. The bot accepts
+  recordings of 3 to 60 seconds and up to 2 MiB. It uses Shazam to identify the
+  song, then searches YouTube. It sends a confident match using the MP3 320
+  preset or offers a choice if the match is uncertain. The Docker image includes
+  recognition support. For native installations, see the
+  [recognition setup guide](docs/configuration.md#music-recognition). No Shazam
+  API key is required.
 
-### Host your own instance
+The bot supports albums, playlists, and ZIP delivery. Available formats are
+MP3, FLAC, M4A, and OGG. Use `/history` for recent downloads, `/export` for
+track lists, and `/cover` for artwork. The bot can reuse files already uploaded
+to Telegram. [Inline search](docs/configuration.md#inline-mode) and Last.fm
+track lists through `/lastfm` require configuration.
 
-You will need a Debian or Ubuntu server with root or `sudo` access:
+## Self-hosting
 
-1. Create a Telegram bot with [@BotFather](https://t.me/BotFather) and copy its token.
-2. Clone and deploy the project:
+For Docker deployment, use a Debian or Ubuntu server with root or `sudo`
+access. Create a bot with [@BotFather](https://t.me/BotFather) to get its token
+(`BOT_TOKEN`), then clone the repository:
 
-```bash
+```sh
 git clone https://github.com/v0dol4zik/e6akl4k.git
 cd e6akl4k
-chmod +x bootstrap.sh deploy.sh rollback.sh
-BOT_TOKEN='your-bot-token' ./bootstrap.sh
-./deploy.sh
 ```
 
-`bootstrap.sh` installs Docker and prepares persistent storage. YouTube may require a Netscape-format cookies file on VPS hosts; pass it during setup with `COOKIES_FILE=/path/to/cookies.txt`.
+See the [deployment guide](docs/deployment.md) for Docker setup and updates.
+Before running `bootstrap.sh`, verify that you can log in with an SSH key: the
+script can disable password authentication. Compose requires `vk-cookies.txt`
+and `yandex-cookies.txt` next to `docker-compose.yml` even if you do not use
+those music services. Bootstrap does not create these files. Keep a separate
+backup and recovery plan; do not rely on the scripts to roll back a failed
+deployment.
 
-To update the bot later:
-
-```bash
-git pull --ff-only origin main
-./deploy.sh
-```
-
-## Русский
-
-`e6akl4k` — self-hosted Telegram-бот для поиска и скачивания музыки. Бот умеет искать треки по запросу, например: `Lunar Abyss - Lchavasse` бот выдаст результаты которые он нашел на Youtube и из них можно выбрать один - выбрать качество скачивания - и затем получить файл трека
-
-Поддерживаемые аудиоссылки, включая треки Newgrounds, скачиваются напрямую с исходного сервиса. Он также поддерживает альбомы, плейлисты, inline-поиск, MP3, FLAC, M4A, OGG, историю загрузок, Telegram-кэш, экспорт треклистов и обложек и списки last.fm. Ссылки Spotify, Apple Music, Deezer, Tidal и Яндекс музыка (p.s. для Яндекса, медиа скачиваются только при действующей сессии)
-
-Отправь в личный чат голосовое с 5–20 секундами звучащей музыки: бот распознает песню через Shazam и пришлёт полный трек в MP3 320. Принимаются записи от 3 до 60 секунд размером до 2 МиБ. Если совпадение на YouTube сомнительное, бот предложит выбрать версию. В Docker всё уже установлено; для [нативного запуска](docs/configuration.md#music-recognition) нужны Python и `requirements-shazam.txt`, ключ Shazam не требуется.
-
-Попробуй существующий инстанс: [@e6akl4k_bot](https://t.me/e6akl4k_bot)
-
-### Как захостить свой инстанс
-
-Тебе понадобится сервер с Debian или Ubuntu и доступом root или `sudo`:
-
-1. Создай Telegram-бота через [@BotFather](https://t.me/BotFather) и скопируй его токен.
-2. Склонируй и разверни проект:
-
-```bash
-git clone https://github.com/v0dol4zik/e6akl4k.git
-cd e6akl4k
-chmod +x bootstrap.sh deploy.sh rollback.sh
-BOT_TOKEN='токен-твоего-бота' ./bootstrap.sh
-./deploy.sh
-```
-
-`bootstrap.sh` установит Docker и подготовит постоянное хранилище. На VPS YouTube может потребовать cookies в формате Netscape; их можно передать при установке через `COOKIES_FILE=/путь/к/cookies.txt`.
-
-Для последующего обновления:
-
-```bash
-git pull --ff-only origin main
-./deploy.sh
-```
+On a VPS, YouTube may require
+[Netscape-format cookies](docs/deployment.md#youtube-cookies). See the
+[configuration guide](docs/configuration.md) for environment settings and
+[manual launch](docs/deployment.md#manual-launch) to run without Docker.
