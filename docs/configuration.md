@@ -22,7 +22,7 @@ chmod 600 .env
 | `TELEGRAM_API_URL` | empty | Base URL of a local Telegram Bot API server, such as `http://telegram-bot-api:8081`. Empty means the cloud Bot API. See [Files over 50 MB](#files-over-50-mb). |
 | `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
 | `YANDEX_SINGLE_PROXY` | empty | Optional override of `YANDEX_PROXY` for direct track links; albums and playlists keep the base route. |
-| `YANDEX_FALLBACK_PROXY` | empty | Optional alternate proxy for single-track downloads; tried once on a transient connection error or a slow primary transfer. |
+| `YANDEX_FALLBACK_PROXY` | empty | Optional alternate proxy for single-track previews and downloads; tried once on a transient connection error, HTTP 451, or a slow primary transfer. |
 | `YANDEX_PROXY` | empty | `socks5h://`, `socks5://`, `http://`, or `https://` proxy for Yandex Music requests, including single-track media downloads. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
 | `VK_PROXY` | empty | Optional `socks5h://`, `socks5://`, `http://`, or `https://` proxy for VK Music extraction and normal downloads. A cached single-track media URL is tried directly without login cookies, then through `VK_PROXY` if slow or unsuccessful. A failed cached URL is refreshed through the regular authenticated route. Credentials are never logged. |
 | `VK_SINGLE_SLEEP_MS` | `2000` | Delay between extraction requests for single VK tracks (500–2000 ms). Playlist pacing stays fixed at two seconds. |

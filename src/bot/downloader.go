@@ -741,23 +741,43 @@ func (d *downloader) probe(ctx context.Context, url string, extra ...string) (*m
 	started := time.Now()
 	args := append(d.commonArgs(), extra...)
 	args = append(args, "--dump-single-json", "--simulate", "--ignore-errors", "--", url)
-	stdout, stderr, err := d.run(ctx, args...)
+	primary, alternate := d.yandexSingleRoutes(url)
+	attempt := func(ctx context.Context, fallback bool) (*mediaInfo, string, error) {
+		stdout, stderr, err := d.run(ctx, args...)
+		if bytes.Equal(bytes.TrimSpace(stdout), []byte("null")) {
+			if err == nil {
+				err = errors.New("yt-dlp не вернул информацию")
+			}
+			return nil, stderr, err
+		}
+		var info mediaInfo
+		if jsonErr := json.Unmarshal(stdout, &info); jsonErr != nil {
+			if err == nil {
+				err = jsonErr
+			}
+			return nil, stderr, err
+		}
+		if err == nil {
+			d.maybeCacheProbeJSON(url, &info, stdout, fallback)
+		}
+		return &info, stderr, err
+	}
+	var info *mediaInfo
+	var stderr string
+	var err error
 	defer func() { logMediaStageContext(ctx, "source_probe", sourceHost(url), started, 0, err == nil) }()
-	if bytes.Equal(bytes.TrimSpace(stdout), []byte("null")) {
-		if err == nil {
-			err = errors.New("yt-dlp не вернул информацию")
-		}
-		return nil, stderr, err
+	if alternate == "" {
+		info, stderr, err = attempt(ctx, false)
+		return info, stderr, err
 	}
-	var info mediaInfo
-	if jsonErr := json.Unmarshal(stdout, &info); jsonErr != nil {
-		if err == nil {
-			err = jsonErr
-		}
-		return nil, stderr, err
+	primaryCtx, cancel := context.WithTimeout(withYandexRoute(ctx, url, primary, false), 10*time.Second)
+	info, stderr, err = attempt(primaryCtx, false)
+	cancel()
+	if yandexShouldSwitch(ctx, stderr, err) {
+		logMediaStageContext(ctx, "yandex_route_fallback", sourceHost(url), time.Now(), 0, true, "phase", "probe")
+		info, stderr, err = attempt(withYandexRoute(ctx, url, alternate, false), true)
 	}
-	d.maybeCacheProbeJSON(url, &info, stdout)
-	return &info, stderr, nil
+	return info, stderr, err
 }
 
 func (d *downloader) runDownload(ctx context.Context, url, format, quality, sessionDir, manifest string, selected []int, playlist bool, progress downloadProgress, total int) (string, error) {
@@ -861,9 +881,7 @@ func (d *downloader) runWithProgress(ctx context.Context, args []string, manifes
 		return nil, "", err
 	}
 	defer clearExtractor()
-	if route, ok := ctx.Value(yandexDownloadRouteKey{}).(yandexDownloadRoute); ok && yandexMusicArgsTarget(args) {
-		args = argsBeforeSeparator(args, "--proxy", route.proxy, "--socket-timeout", "12", "--retries", "0", "--extractor-retries", "0")
-	}
+	args, _ = yandexRouteArgs(ctx, args)
 	cookies, cleanup, err := d.isolatedCookiesForArgs(args)
 	if err != nil {
 		return nil, "", err
@@ -1183,6 +1201,7 @@ func (d *downloader) run(ctx context.Context, args ...string) ([]byte, string, e
 		return nil, "", err
 	}
 	defer clearExtractor()
+	args, routed := yandexRouteArgs(ctx, args)
 	cookies, cleanup, err := d.isolatedCookiesForArgs(args)
 	if err != nil {
 		return nil, "", err
@@ -1193,7 +1212,7 @@ func (d *downloader) run(ctx context.Context, args ...string) ([]byte, string, e
 		firstArgs = argsBeforeSeparator(args, "--cookies", cookies)
 	}
 	stdout, stderr, err := d.runOnce(ctx, firstArgs)
-	for attempt := 1; attempt <= 4 && yandexTransientNetworkFailure(args, stderr+"\n"+errorText(err), ctx); attempt++ {
+	for attempt := 1; attempt <= 4 && !routed && yandexTransientNetworkFailure(args, stderr+"\n"+errorText(err), ctx); attempt++ {
 		log.Printf("Временный сбой Яндекс Музыки, повторяю чтение источника, попытка %d из 4", attempt)
 		time.Sleep(time.Duration(attempt) * time.Second)
 		stdout, stderr, err = d.runOnce(ctx, firstArgs)

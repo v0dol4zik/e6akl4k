@@ -23,8 +23,9 @@ type probeJSONCache struct {
 }
 
 type probeJSONEntry struct {
-	raw []byte
-	at  time.Time
+	raw      []byte
+	at       time.Time
+	fallback bool
 }
 
 // probeCacheSize caps the cache; entries rarely exceed a few hundred kilobytes.
@@ -34,7 +35,7 @@ func newProbeJSONCache() *probeJSONCache {
 	return &probeJSONCache{entries: make(map[string]probeJSONEntry, probeCacheSize)}
 }
 
-func (c *probeJSONCache) store(url string, raw []byte) {
+func (c *probeJSONCache) store(url string, raw []byte, fallback bool) {
 	if c == nil || strings.TrimSpace(url) == "" || len(raw) == 0 || len(raw) > 4<<20 {
 		return
 	}
@@ -52,17 +53,19 @@ func (c *probeJSONCache) store(url string, raw []byte) {
 			delete(c.entries, oldestKey)
 		}
 	}
-	c.entries[strings.TrimSpace(url)] = probeJSONEntry{raw: raw, at: time.Now()}
+	c.entries[strings.TrimSpace(url)] = probeJSONEntry{raw: raw, at: time.Now(), fallback: fallback}
 }
 
 // get returns a fresh dump of the track, or nil when it is absent or expired.
-func (c *probeJSONCache) get(url string) []byte {
+func (c *probeJSONCache) get(url string) []byte { return c.getEntry(url).raw }
+
+func (c *probeJSONCache) getEntry(url string) probeJSONEntry {
 	if c == nil {
-		return nil
+		return probeJSONEntry{}
 	}
 	key := strings.TrimSpace(url)
 	if key == "" {
-		return nil
+		return probeJSONEntry{}
 	}
 	c.mu.Lock()
 	entry, ok := c.entries[key]
@@ -72,9 +75,9 @@ func (c *probeJSONCache) get(url string) []byte {
 	}
 	c.mu.Unlock()
 	if !ok {
-		return nil
+		return probeJSONEntry{}
 	}
-	return entry.raw
+	return entry
 }
 
 // freshProbeJSON returns the cached dump of a single track for the download fast path.
@@ -84,14 +87,14 @@ func (d *downloader) freshProbeJSON(url string) []byte {
 
 // maybeCacheProbeJSON stores the dump of a single-video probe. Flat-playlist listings
 // and search dumps stay untracked: only a self-contained video dump can feed --load-info.
-func (d *downloader) maybeCacheProbeJSON(url string, info *mediaInfo, raw []byte) {
+func (d *downloader) maybeCacheProbeJSON(url string, info *mediaInfo, raw []byte, fallback bool) {
 	if info == nil || info.Type == "playlist" || len(info.Entries) > 0 {
 		return
 	}
 	if info.ID == "" {
 		return
 	}
-	d.probeCache.store(url, bytes.TrimSpace(raw))
+	d.probeCache.store(url, bytes.TrimSpace(raw), fallback)
 }
 
 // runProbeJSONDownload reuses the probe dump: yt-dlp resolves nothing, downloads the

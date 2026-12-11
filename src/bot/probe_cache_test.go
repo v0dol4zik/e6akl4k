@@ -12,7 +12,7 @@ func TestProbeJSONCacheStoreGet(t *testing.T) {
 	if got := cache.get("https://vk.ru/x"); got != nil {
 		t.Fatalf("empty cache returned %#v", got)
 	}
-	cache.store(" https://vk.ru/x ", []byte(`{"id":"1"}`))
+	cache.store(" https://vk.ru/x ", []byte(`{"id":"1"}`), false)
 	if got := string(cache.get("https://vk.ru/x")); got != `{"id":"1"}` {
 		t.Fatalf("get = %q", got)
 	}
@@ -20,7 +20,7 @@ func TestProbeJSONCacheStoreGet(t *testing.T) {
 
 func TestProbeJSONCacheTTLAndLimits(t *testing.T) {
 	cache := newProbeJSONCache()
-	cache.store("url", []byte("data"))
+	cache.store("url", []byte("data"), false)
 	cache.mu.Lock()
 	entry := cache.entries["url"]
 	entry.at = time.Now().Add(-probeJSONTTL - time.Minute)
@@ -29,7 +29,7 @@ func TestProbeJSONCacheTTLAndLimits(t *testing.T) {
 	if got := cache.get("url"); got != nil {
 		t.Fatalf("expired entry must not be returned: %q", got)
 	}
-	cache.store("url", []byte("data"))
+	cache.store("url", []byte("data"), false)
 	cache.mu.Lock()
 	if _, ok := cache.entries["url"]; !ok {
 		cache.mu.Unlock()
@@ -38,7 +38,7 @@ func TestProbeJSONCacheTTLAndLimits(t *testing.T) {
 	cache.mu.Unlock()
 
 	tooBig := make([]byte, (4<<20)+1)
-	cache.store("big", tooBig)
+	cache.store("big", tooBig, false)
 	if got := cache.get("big"); got != nil {
 		t.Fatal("oversized dumps must be skipped")
 	}
@@ -46,17 +46,17 @@ func TestProbeJSONCacheTTLAndLimits(t *testing.T) {
 
 func TestMaybeCacheProbeJSONKeepsSinglesOnly(t *testing.T) {
 	d := &downloader{probeCache: newProbeJSONCache()}
-	d.maybeCacheProbeJSON("https://vk.ru/audio1_2", &mediaInfo{ID: "1_2", Type: "video"}, []byte(`{"id":"1_2"}`))
+	d.maybeCacheProbeJSON("https://vk.ru/audio1_2", &mediaInfo{ID: "1_2", Type: "video"}, []byte(`{"id":"1_2"}`), false)
 	if d.freshProbeJSON("https://vk.ru/audio1_2") == nil {
 		t.Fatal("a single-track dump must be cached")
 	}
 
-	d.maybeCacheProbeJSON("https://vk.ru/audio_playlist1_2", &mediaInfo{ID: "pl", Type: "playlist", Entries: []*mediaInfo{{ID: "a"}}}, []byte(`{"id":"pl"}`))
+	d.maybeCacheProbeJSON("https://vk.ru/audio_playlist1_2", &mediaInfo{ID: "pl", Type: "playlist", Entries: []*mediaInfo{{ID: "a"}}}, []byte(`{"id":"pl"}`), false)
 	if d.freshProbeJSON("https://vk.ru/audio_playlist1_2") != nil {
 		t.Fatal("playlist dumps must not be cached")
 	}
 
-	d.maybeCacheProbeJSON("https://example.com/x", &mediaInfo{Type: "video"}, []byte(`{}`))
+	d.maybeCacheProbeJSON("https://example.com/x", &mediaInfo{Type: "video"}, []byte(`{}`), false)
 	if d.freshProbeJSON("https://example.com/x") != nil {
 		t.Fatal("a dump without an ID is useless for --load-info")
 	}
@@ -85,7 +85,7 @@ func TestProbeJSONDownloaded(t *testing.T) {
 func TestProbeJSONCacheEvictionKeepsRoom(t *testing.T) {
 	cache := newProbeJSONCache()
 	for i := 0; i < probeCacheSize+8; i++ {
-		cache.store("url"+string(rune('a'+i)), []byte("d"))
+		cache.store("url"+string(rune('a'+i)), []byte("d"), false)
 	}
 	cache.mu.Lock()
 	count := len(cache.entries)
