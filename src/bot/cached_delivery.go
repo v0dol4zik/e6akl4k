@@ -27,13 +27,17 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 		}
 		if result.Cached != nil {
 			started := time.Now()
-			err := a.sendCachedAudio(chatID, *result.Cached, lang, result)
+			err := a.sendCachedAudio(ctx, chatID, *result.Cached, lang, result)
 			logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "format", format, "quality", result.Quality, "cache_hit", true)
 			if err == nil {
 				mediaOperationFromContext(ctx).delivered(ctx)
 				a.store.increment(a.ctx, "cache_hits")
 				report.Delivered++
 				continue
+			}
+			if ctx.Err() != nil {
+				report.Failed += len(results) - i
+				break
 			}
 			if invalidCachedFileError(err) {
 				a.store.deleteCachedAudio(ctx, result.CacheKey)
@@ -63,7 +67,7 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 		}
 		report.add(a.sendResultsIndividuallyWithSummary(chatID, []downloadResult{result}, format, lang, false, reporters...))
 	}
-	if summary {
+	if summary && ctx.Err() == nil {
 		a.sendPlaylistSummary(chatID, report, lang)
 	}
 	return report

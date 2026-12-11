@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -657,5 +658,63 @@ func TestFingerprintDownloadHistoryResendsTheDeliveredFile(t *testing.T) {
 	a.handleHistoryChoice(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: fmt.Sprintf("hist:%d", items[0].ID)})
 	if len(files) != 2 || files[0] != entry.FileID || files[1] != entry.FileID {
 		t.Fatalf("audio sends = %v", files)
+	}
+}
+
+func TestDeliveryCancelAbortsInFlightDocumentAndStopsNext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	var calls atomic.Int32
+	client := handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch filepath.Base(r.URL.Path) {
+		case "getMe":
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"testbot"}}`)
+		case "sendDocument":
+			if calls.Add(1) == 1 {
+				if _, err := io.ReadFull(r.Body, make([]byte, 128)); err != nil {
+					t.Error(err)
+				}
+				close(started)
+				select {
+				case <-r.Context().Done():
+				case <-time.After(3 * time.Second):
+					t.Error("delivery context did not reach the HTTP request")
+				}
+			}
+			fmt.Fprint(w, `{"ok":false,"error_code":500,"description":"request interrupted"}`)
+		default:
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":10,"type":"private"}}}`)
+		}
+	})}
+	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "track.flac")
+	if err := os.WriteFile(path, make([]byte, 1<<20), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := newAppWithServices(context.Background(), bot, &downloader{downloadDir: dir}, nil, config{})
+	a.active["cancel-key"] = activeDownload{cancel: cancel, chatID: 10, userID: 10}
+	done := make(chan deliveryReport, 1)
+	go func() {
+		done <- a.sendResultsIndividually(10, []downloadResult{{FilePath: path}, {FilePath: path}}, "flac", "en", &statusReporter{ctx: ctx})
+	}()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first upload never started")
+	}
+	a.handleDownloadCancel(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: "cancel_download:cancel-key", Message: &tgbotapi.Message{MessageID: 2, Chat: &tgbotapi.Chat{ID: 10}}})
+	select {
+	case report := <-done:
+		if report.Delivered != 0 || calls.Load() != 1 {
+			t.Fatalf("delivery=%+v calls=%d", report, calls.Load())
+		}
+	case <-time.After(time.Second):
+		t.Fatal("upload did not exit after cancellation")
 	}
 }

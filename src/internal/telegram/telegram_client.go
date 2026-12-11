@@ -79,15 +79,66 @@ func (body *cancelOnClose) Close() error {
 	return err
 }
 
+// The upstream API does not expose a request context. Copy its configuration
+// for this call so a cancellation never affects another request on the bot.
+type requestClient struct {
+	ctx  context.Context
+	base tgbotapi.HTTPClient
+}
+
+func (c requestClient) Do(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	} // unblock the multipart pipe on early exit
+	return c.base.Do(req.WithContext(c.ctx))
+}
+
+func botWithContext(ctx context.Context, bot *tgbotapi.BotAPI) *tgbotapi.BotAPI {
+	if ctx.Done() == nil {
+		return bot
+	}
+	copy := *bot
+	copy.Client = requestClient{ctx: ctx, base: bot.Client}
+	return &copy
+}
+
+func waitRetry(ctx context.Context, delay time.Duration) error {
+	if ctx.Done() == nil {
+		telegramSleep(delay)
+		return nil
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 func Send(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
+	return SendContext(context.Background(), bot, config)
+}
+
+func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
 	var message tgbotapi.Message
 	var err error
+	bot = botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return message, err
+		}
 		message, err = bot.Send(config)
+		if err != nil && ctx.Err() != nil {
+			return message, ctx.Err()
+		}
 		if !retryableTelegramResponse(err, safeTelegramRetry(config)) || attempt+1 == telegramMaxAttempts {
 			return message, err
 		}
-		telegramSleep(telegramRetryDelay(err, attempt))
+		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+			return message, err
+		}
 	}
 	return message, err
 }
@@ -105,17 +156,26 @@ func Request(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (*tgbotapi.APIResp
 	return response, err
 }
 
-func SendMediaGroup(bot *tgbotapi.BotAPI, config tgbotapi.MediaGroupConfig) ([]tgbotapi.Message, error) {
+func SendMediaGroupContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.MediaGroupConfig) ([]tgbotapi.Message, error) {
 	var messages []tgbotapi.Message
 	var err error
+	bot = botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return messages, err
+		}
 		messages, err = bot.SendMediaGroup(config)
+		if err != nil && ctx.Err() != nil {
+			return messages, ctx.Err()
+		}
 		// A 429 response means Telegram rejected the request, so retrying cannot
 		// duplicate a delivered album. A transport/5xx failure is ambiguous.
 		if !retryableTelegramResponse(err, false) || attempt+1 == telegramMaxAttempts {
 			return messages, err
 		}
-		telegramSleep(telegramRetryDelay(err, attempt))
+		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+			return messages, err
+		}
 	}
 	return messages, err
 }

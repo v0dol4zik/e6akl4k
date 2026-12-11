@@ -413,7 +413,7 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 				continue
 			}
 			started := time.Now()
-			err := a.sendCachedAudio(chatID, entry, lang)
+			err := a.sendCachedAudio(ctx, chatID, entry, lang)
 			logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", true, "format", entry.Format)
 			if err == nil {
 				mediaOperationFromContext(ctx).delivered(ctx)
@@ -422,6 +422,8 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 					a.store.increment(ctx, "fingerprint_cache_hits")
 				}
 				return true, entry.Key, false
+			} else if ctx.Err() != nil {
+				return true, "", false
 			} else if !invalidCachedFileError(err) {
 				a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
 				a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
@@ -452,9 +454,12 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 		return true, "", false
 	}
 	started := time.Now()
-	err = a.sendCachedAudio(chatID, entry, lang)
+	err = a.sendCachedAudio(ctx, chatID, entry, lang)
 	logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", false, "format", entry.Format)
 	if err != nil {
+		if ctx.Err() != nil {
+			return true, "", false
+		}
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(ctx, entry.Key)
 			return false, "", false
@@ -519,10 +524,11 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 		entry := cachedAudio{Key: urlKey, Title: result.Title, Artist: result.Artist, Duration: result.Duration, Format: format, Quality: quality, Size: info.Size(), Source: sourceHost(result.URL)}
 		if telegramAudioFormat(format) {
 			progress := newUploadBatchProgress(reporter, info.Size())
+			progress.ctx = ctx
 			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, uploadFileForResult(result, progress))
 			audio.Title, audio.Performer = result.Title, result.Artist
 			uploadStarted := time.Now()
-			sent, sendErr := telegram.Send(a.bot, audio)
+			sent, sendErr := telegram.SendContext(ctx, a.bot, audio)
 			logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), sendErr == nil && sent.Audio != nil, "mode", "multipart", "format", format)
 			if sendErr != nil || sent.Audio == nil {
 				return cachedAudio{}, firstError(sendErr, errors.New("Telegram не вернул audio file_id"))
@@ -530,9 +536,10 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 			entry.FileID, entry.MediaType = sent.Audio.FileID, "audio"
 		} else {
 			progress := newUploadBatchProgress(reporter, info.Size())
+			progress.ctx = ctx
 			document := tgbotapi.NewDocument(a.cfg.CacheChatID, uploadFileForResult(result, progress))
 			uploadStarted := time.Now()
-			sent, sendErr := telegram.Send(a.bot, document)
+			sent, sendErr := telegram.SendContext(ctx, a.bot, document)
 			logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), sendErr == nil && sent.Document != nil, "mode", "multipart", "format", format)
 			if sendErr != nil || sent.Document == nil {
 				return cachedAudio{}, firstError(sendErr, errors.New("Telegram не вернул document file_id"))
@@ -566,7 +573,7 @@ func sourceHost(raw string) string {
 	return strings.ToLower(parsed.Hostname())
 }
 
-func (a *app) sendCachedAudio(chatID int64, entry cachedAudio, lang string, details ...downloadResult) error {
+func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAudio, lang string, details ...downloadResult) error {
 	result := downloadResult{Title: entry.Title, Artist: entry.Artist, Duration: entry.Duration, Source: entry.Source, Quality: entry.Quality}
 	if len(details) > 0 {
 		result = details[0]
@@ -581,14 +588,14 @@ func (a *app) sendCachedAudio(chatID int64, entry cachedAudio, lang string, deta
 		document := tgbotapi.NewDocument(chatID, tgbotapi.FileID(entry.FileID))
 		document.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 		document.ParseMode = "HTML"
-		_, err := telegram.Send(a.bot, document)
+		_, err := telegram.SendContext(ctx, a.bot, document)
 		return err
 	}
 	audio := tgbotapi.NewAudio(chatID, tgbotapi.FileID(entry.FileID))
 	audio.Title, audio.Performer = entry.Title, entry.Artist
 	audio.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 	audio.ParseMode = "HTML"
-	_, err := telegram.Send(a.bot, audio)
+	_, err := telegram.SendContext(ctx, a.bot, audio)
 	return err
 }
 
@@ -895,13 +902,13 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 			}
 			report.add(a.sendResultsAsZIP(chatID, results, format, lang, reporter))
 			releaseArchive()
-			return report, nil
-		}
-		if status != nil {
-			a.editStatusMessageFinal(status, locale.Text("download_finished", lang))
+			return report, ctx.Err()
 		}
 		reporter.stage(locale.Text("stage_prepare", lang))
 		report.add(a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter))
+	}
+	if err := ctx.Err(); err != nil {
+		return report, err
 	}
 	summary := locale.Text("all_sent_summary", lang, "sent", strconv.Itoa(report.Delivered), "total", strconv.Itoa(report.Delivered+report.Failed))
 	if report.Failed > 0 {
@@ -942,12 +949,15 @@ func (a *app) sendBatchCached(ctx context.Context, chatID int64, item pendingURL
 			continue
 		}
 		started := time.Now()
-		err := a.sendCachedAudio(chatID, entry, lang)
+		err := a.sendCachedAudio(ctx, chatID, entry, lang)
 		logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", true, "format", entry.Format)
 		if err == nil {
 			mediaOperationFromContext(ctx).delivered(ctx)
 			a.store.increment(a.ctx, "cache_hits")
 			return true, true
+		}
+		if ctx.Err() != nil {
+			return false, true
 		}
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(ctx, key)

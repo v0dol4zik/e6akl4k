@@ -787,17 +787,22 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 		defer releaseArchive()
 		report := a.sendResultsAsZIP(chatID, results, format, lang, reporter)
+		if downloadCtx.Err() != nil {
+			historyStatus = "cancelled"
+			return
+		}
 		historyStatus = deliveryStatus(report)
 		historyError = deliveryError(report)
 		a.recordDeliveryMetrics(report)
 		a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, singleRequest(pending))
 		return
 	}
-	if status != nil {
-		a.editStatusMessageFinal(status, locale.Text("download_finished", lang))
-	}
 	reporter.stage(locale.Text("stage_prepare", lang))
 	report := a.sendResultsIndividually(chatID, results, format, lang, reporter)
+	if downloadCtx.Err() != nil {
+		historyStatus = "cancelled"
+		return
+	}
 	historyStatus = deliveryStatus(report)
 	historyError = deliveryError(report)
 	a.recordDeliveryMetrics(report)
@@ -920,7 +925,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 			return report, err
 		}
 	}
-	return report, nil
+	return report, pipelineCtx.Err()
 }
 
 func (a *app) sendPlaylistSummary(chatID int64, report deliveryReport, lang string) {
@@ -1102,7 +1107,7 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 		a.sendText(chatID, locale.Text("history_expired", lang), "HTML", nil)
 		return
 	}
-	if err := a.sendCachedAudio(chatID, entry, lang); err != nil {
+	if err := a.sendCachedAudio(a.ctx, chatID, entry, lang); err != nil {
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(a.ctx, item.CacheKey)
 			a.sendText(chatID, locale.Text("history_expired", lang), "HTML", nil)
@@ -1225,6 +1230,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 	if len(reporters) > 0 {
 		reporter = reporters[0]
 	}
+	ctx := reporterContext(reporter)
 	defer a.downloader.clearSessions(results)
 	failures := deliveryFailures{total: len(results)}
 	defer func() { a.reportDeliveryFailures("send", chatID, format, failures) }()
@@ -1237,6 +1243,9 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 	items := make([]batchAudio, 0, len(results))
 	var tooLarge []downloadResult
 	for i, result := range results {
+		if ctx.Err() != nil {
+			return deliveryReport{Failed: len(results), TooLarge: tooLarge}
+		}
 		idx, total := strconv.Itoa(i+1), strconv.Itoa(len(results))
 		if result.TooLarge {
 			tooLarge = append(tooLarge, result)
@@ -1268,9 +1277,12 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			document.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			document.ParseMode = "HTML"
 			uploadStarted := time.Now()
-			message, err := telegram.Send(a.bot, document)
+			message, err := telegram.SendContext(ctx, a.bot, document)
 			logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, item.size, err == nil, "mode", "multipart", "format", format)
 			if err != nil {
+				if ctx.Err() != nil {
+					break
+				}
 				failures.add(item.index+1, err.Error())
 				a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 				continue
@@ -1283,7 +1295,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		if sent < len(results) {
 			summary += locale.Text("some_failed_suffix", lang)
 		}
-		if showSummary {
+		if showSummary && ctx.Err() == nil {
 			a.sendText(chatID, summary, "", nil)
 		}
 		return deliveryReport{Delivered: sent, Failed: len(results) - sent, TooLarge: tooLarge}
@@ -1319,17 +1331,20 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			audio := tgbotapi.NewAudio(chatID, uploadFileForResult(batch[0].result, progress))
 			audio.Caption, audio.ParseMode = buildCaption(batch[0].result, batch[0].size, format, lang, batch[0].index+1, len(results)), "HTML"
 			audio.Title, audio.Performer = batch[0].result.Title, batch[0].result.Artist
-			message, err := telegram.Send(a.bot, audio)
+			message, err := telegram.SendContext(ctx, a.bot, audio)
 			sendErr = err
 			delivered = []tgbotapi.Message{message}
 		} else {
-			delivered, sendErr = telegram.SendMediaGroup(a.bot, tgbotapi.NewMediaGroup(chatID, media))
+			delivered, sendErr = telegram.SendMediaGroupContext(ctx, a.bot, tgbotapi.NewMediaGroup(chatID, media))
 		}
 		logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, batchSize, sendErr == nil, "mode", "multipart", "format", format)
 		if sendErr == nil {
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 		}
 		if sendErr != nil {
+			if ctx.Err() != nil {
+				break
+			}
 			log.Printf("Не удалось отправить группу аудио: %v", sendErr)
 			if !telegram.CanFallbackToIndividual(sendErr) {
 				for _, item := range batch {
@@ -1344,9 +1359,12 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 				audio.Title, audio.Performer = item.result.Title, item.result.Artist
 				audio.Caption, audio.ParseMode = buildCaption(item.result, item.size, format, lang, item.index+1, len(results)), "HTML"
 				fallbackStarted := time.Now()
-				message, err := telegram.Send(a.bot, audio)
+				message, err := telegram.SendContext(ctx, a.bot, audio)
 				logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", fallbackStarted, item.size, err == nil, "mode", "multipart_fallback", "format", format)
 				if err != nil {
+					if ctx.Err() != nil {
+						break
+					}
 					failures.add(item.index+1, err.Error())
 					a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 					continue
@@ -1369,7 +1387,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 	if sent < len(results) {
 		summary += locale.Text("some_failed_suffix", lang)
 	}
-	if showSummary {
+	if showSummary && ctx.Err() == nil {
 		a.sendText(chatID, summary, "", nil)
 	}
 	return deliveryReport{Delivered: sent, Failed: len(results) - sent, TooLarge: tooLarge}
@@ -1484,7 +1502,11 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		for i := range chunk {
 			chunk[i].Size = regularFileSize(chunk[i].FilePath)
 		}
-		if err := createZIP(zipPath, chunk, true); err != nil {
+		if err := createZIPContext(ctx, zipPath, chunk, true); err != nil {
+			_ = os.Remove(zipPath)
+			if ctx.Err() != nil {
+				return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, ctx.Err()
+			}
 			a.reportError(errorReport{Stage: "zip", ChatID: chatID, Format: format, Error: err.Error()})
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
@@ -1505,7 +1527,7 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 			}
 			continue
 		}
-		document := tgbotapi.NewDocument(chatID, tgbotapi.FilePath(zipPath))
+		document := tgbotapi.NewDocument(chatID, progressFile{path: zipPath, progress: newUploadBatchProgress(reporter, info.Size())})
 		partLine := ""
 		switch {
 		case part != nil && len(chunks) > 1:
@@ -1518,10 +1540,13 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		document.Caption = locale.Text("zip_caption", lang, "count", strconv.Itoa(len(chunk)), "size", humanSize(info.Size(), lang), "fmt", strings.ToUpper(format), "skipped", skippedLine+partLine)
 		document.ParseMode = "HTML"
 		uploadStarted := time.Now()
-		_, err = telegram.Send(a.bot, document)
+		_, err = telegram.SendContext(ctx, a.bot, document)
 		logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), err == nil, "mode", "zip", "format", format)
 		_ = os.Remove(zipPath)
 		if err != nil {
+			if ctx.Err() != nil {
+				return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, ctx.Err()
+			}
 			a.reportError(errorReport{Stage: "zip", ChatID: chatID, Format: format, Error: err.Error()})
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
@@ -1529,7 +1554,7 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		delivered += len(chunk)
 		mediaOperationFromContext(ctx).delivered(ctx)
 	}
-	if delivered > 0 && part == nil {
+	if delivered > 0 && part == nil && ctx.Err() == nil {
 		a.sendText(chatID, locale.Text("zip_sent", lang), "", nil)
 	}
 	return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, nil

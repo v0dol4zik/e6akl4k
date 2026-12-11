@@ -44,7 +44,7 @@ func statusReporterFromContext(ctx context.Context) *statusReporter {
 
 func newStatusReporter(ctx context.Context, application *app, message *tgbotapi.Message, lang, cancelKey string) *statusReporter {
 	if application == nil || message == nil {
-		return nil
+		return &statusReporter{ctx: ctx}
 	}
 	reporterCtx, cancel := context.WithCancel(ctx)
 	reporter := &statusReporter{ctx: ctx, app: application, message: message, lang: lang, cancelKey: cancelKey, updates: make(chan string, 1), cancel: cancel, lastPct: -1}
@@ -58,7 +58,7 @@ func (r *statusReporter) loop(ctx context.Context) {
 		case text := <-r.updates:
 			edit := tgbotapi.NewEditMessageTextAndMarkup(r.message.Chat.ID, r.message.MessageID, text, *downloadCancelKeyboard(r.cancelKey, r.lang))
 			edit.ParseMode = "HTML"
-			_, _ = telegram.Send(r.app.bot, edit)
+			_, _ = telegram.SendContext(ctx, r.app.bot, edit)
 		case <-ctx.Done():
 			return
 		}
@@ -66,13 +66,13 @@ func (r *statusReporter) loop(ctx context.Context) {
 }
 
 func (r *statusReporter) close() {
-	if r != nil {
+	if r != nil && r.cancel != nil {
 		r.cancel()
 	}
 }
 
 func (r *statusReporter) stage(text string) {
-	if r == nil {
+	if r == nil || r.updates == nil {
 		return
 	}
 	select {
@@ -117,12 +117,13 @@ func (r *statusReporter) upload(done, total int64) {
 type uploadBatchProgress struct {
 	mu       sync.Mutex
 	reporter *statusReporter
+	ctx      context.Context
 	total    int64
 	files    map[string]int64
 }
 
 func newUploadBatchProgress(reporter *statusReporter, total int64) *uploadBatchProgress {
-	return &uploadBatchProgress{reporter: reporter, total: total, files: make(map[string]int64)}
+	return &uploadBatchProgress{reporter: reporter, ctx: reporterContext(reporter), total: total, files: make(map[string]int64)}
 }
 
 func (p *uploadBatchProgress) update(path string, read int64) {
@@ -158,7 +159,11 @@ func (file progressFile) UploadData() (string, io.Reader, error) {
 	if name == "" {
 		name = filepath.Base(file.path)
 	}
-	return name, &progressReader{file: handle, path: file.path, progress: file.progress}, nil
+	reader := &progressReader{file: handle, path: file.path, progress: file.progress}
+	if file.progress != nil {
+		reader.stop = context.AfterFunc(file.progress.ctx, func() { _ = handle.Close() })
+	}
+	return name, reader, nil
 }
 
 func uploadFileForResult(result downloadResult, progress *uploadBatchProgress) progressFile {
@@ -169,6 +174,7 @@ type progressReader struct {
 	file     *os.File
 	path     string
 	read     int64
+	stop     func() bool
 	progress *uploadBatchProgress
 }
 
@@ -178,8 +184,12 @@ func (reader *progressReader) Read(buffer []byte) (int, error) {
 	if reader.progress != nil {
 		reader.progress.update(reader.path, reader.read)
 	}
-	if err != nil {
-		_ = reader.file.Close()
-	}
 	return count, err
+}
+
+func (reader *progressReader) Close() error {
+	if reader.stop != nil {
+		reader.stop()
+	}
+	return reader.file.Close()
 }
