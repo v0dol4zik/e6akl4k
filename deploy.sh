@@ -15,8 +15,11 @@ for command in docker sqlite3; do
   command -v "$command" >/dev/null 2>&1 || { echo "$command не найден. Сначала запусти ./bootstrap.sh" >&2; exit 1; }
 done
 $SUDO docker compose version >/dev/null
-for path in "$PROJECT_DIR/.env" "$PROJECT_DIR/cookies.txt" "$PROJECT_DIR/downloads" "$PROJECT_DIR/cache"; do
-  [[ -e "$path" ]] || { echo "Не найден $path. Сначала запусти ./bootstrap.sh" >&2; exit 1; }
+for path in .env cookies.txt vk-cookies.txt yandex-cookies.txt; do
+  [[ -f "$PROJECT_DIR/$path" ]] || { echo "Нужен обычный файл $PROJECT_DIR/$path. Проверь путь и запусти ./bootstrap.sh" >&2; exit 1; }
+done
+for path in downloads cache; do
+  [[ -d "$PROJECT_DIR/$path" ]] || { echo "Нужен каталог $PROJECT_DIR/$path. Проверь путь и запусти ./bootstrap.sh" >&2; exit 1; }
 done
 
 compose_image() {
