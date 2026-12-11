@@ -57,7 +57,7 @@ func TestCachedDownloadUsesTelegramFileID(t *testing.T) {
 	dl := &downloader{downloadDir: t.TempDir(), bin: os.Args[0]}
 	cfg := config{DownloadWorkers: 1, DownloadQueueSize: 1, LookupWorkers: 1, LookupQueueSize: 1, RateLimit: 5, RateWindow: time.Minute, CacheTTL: time.Hour, MaxPlaylistTracks: 75}
 	app := newAppWithServices(context.Background(), bot, dl, state, cfg)
-	handled, deliveredKey, _ := app.tryCachedDownload(context.Background(), 10, pending, "mp3", "320", "en", nil)
+	handled, deliveredKey, _, _ := app.tryCachedDownload(context.Background(), 10, pending, "mp3", "320", "en", nil)
 	if !handled || deliveredKey == "" || sendAudioCalls.Load() != 1 {
 		t.Fatalf("handled=%v succeeded=%v calls=%d", handled, deliveredKey != "", sendAudioCalls.Load())
 	}
@@ -93,7 +93,7 @@ func TestCachedFLACUsesTelegramDocument(t *testing.T) {
 	}
 	cfg := config{DownloadWorkers: 1, DownloadQueueSize: 1, LookupWorkers: 1, LookupQueueSize: 1, RateLimit: 5, RateWindow: time.Minute, CacheTTL: time.Hour}
 	app := newAppWithServices(context.Background(), bot, &downloader{downloadDir: t.TempDir()}, state, cfg)
-	handled, deliveredKey, _ := app.tryCachedDownload(context.Background(), 10, pending, "flac", "best", "en", nil)
+	handled, deliveredKey, _, _ := app.tryCachedDownload(context.Background(), 10, pending, "flac", "best", "en", nil)
 	if !handled || deliveredKey == "" || documentCalls.Load() != 1 {
 		t.Fatalf("handled=%v succeeded=%v document calls=%d", handled, deliveredKey != "", documentCalls.Load())
 	}

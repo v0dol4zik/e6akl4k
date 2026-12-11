@@ -718,3 +718,44 @@ func TestDeliveryCancelAbortsInFlightDocumentAndStopsNext(t *testing.T) {
 		t.Fatal("upload did not exit after cancellation")
 	}
 }
+
+func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
+	var retryShown atomic.Bool
+	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if filepath.Base(r.URL.Path) == "getMe" {
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"username":"testbot"}}`)
+			return
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Error(err)
+		}
+		if r.FormValue("text") == locale.Text("queue_full", "en") && strings.Contains(r.FormValue("reply_markup"), "selection") {
+			retryShown.Store(true)
+		}
+		fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":10,"type":"private"},"text":"status"}}`)
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	ctx := context.Background()
+	a := newAppWithServices(ctx, bot, &downloader{downloadDir: t.TempDir()}, state, config{CacheChatID: -100, DownloadWorkers: 1, DownloadQueueSize: 0})
+	_, release, err := a.downloads.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	const key = "selection"
+	pending := pendingURL{URL: "https://youtu.be/bbbbbbbbbbb", UserID: 10, ChatID: 10, ExpiresAt: time.Now().Add(time.Minute)}
+	a.restoreURL(key, pending)
+	a.downloadForActiveUser(10, 10, key, "mp3", "320", "en", nil)
+	got, ok := a.getURL(key, 10, 10)
+	if !ok || got.URL != pending.URL || !retryShown.Load() {
+		t.Fatalf("restored=%v pending=%+v retry shown=%v", ok, got, retryShown.Load())
+	}
+}

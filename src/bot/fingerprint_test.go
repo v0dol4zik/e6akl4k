@@ -190,7 +190,7 @@ func TestFingerprintRejectsDifferentFormatOrQuality(t *testing.T) {
 		t.Fatalf("wrong playlist cache match: %+v", result)
 	}
 	// The nil bot must not be used by a single-track cache miss.
-	if handled, _, _ := a.tryCachedDownload(ctx, 1, item, "mp3", "128", "en", nil); handled {
+	if handled, _, _, _ := a.tryCachedDownload(ctx, 1, item, "mp3", "128", "en", nil); handled {
 		t.Fatal("wrong single-track cache match")
 	}
 }

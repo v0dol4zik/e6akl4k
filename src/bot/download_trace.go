@@ -143,11 +143,14 @@ func (a *app) runDownloadTrace(userID, chatID int64, rawURL string, fresh bool) 
 		}
 		trace.add("production fast/cache path started")
 		a.updateDownloadTraceStatus(status, trace, "cache / fast path")
-		handled, deliveredKey, tooLarge := a.tryCachedDownload(ctx, chatID, pending, "mp3", "320", lang, func(position int) {
+		handled, deliveredKey, tooLarge, queueErr := a.tryCachedDownload(ctx, chatID, pending, "mp3", "320", lang, func(position int) {
 			trace.add("download queue position=%d", position)
 		})
 		trace.add("production fast/cache path handled=%t succeeded=%t too_large=%t", handled, deliveredKey != "", tooLarge)
 		if handled {
+			if queueErr != nil {
+				trace.add("download queue: %s", queueErr)
+			}
 			a.finishDownloadTrace(chatID, status, trace)
 			return
 		}

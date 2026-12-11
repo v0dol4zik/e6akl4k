@@ -628,11 +628,18 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	if !pending.Preview.IsPlaylist {
 		reporter.stage(locale.Text("stage_cache", lang))
-		if handled, deliveredKey, tooLarge := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
+		if handled, deliveredKey, tooLarge, cacheQueueErr := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
 			if status != nil {
 				a.editStatusMessage(status, locale.Text("queued", lang, "position", strconv.Itoa(position)))
 			}
 		}, reporter); handled {
+			if cacheQueueErr != nil {
+				historyError = cacheQueueErr.Error()
+				reporter.close()
+				a.restoreURL(urlKey, pending)
+				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
+				return
+			}
 			if deliveredKey != "" {
 				historyKey = deliveredKey
 				historyStatus = "delivered"
