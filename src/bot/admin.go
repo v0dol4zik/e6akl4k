@@ -120,8 +120,14 @@ func (a *app) rejectBannedUpdate(update tgbotapi.Update) bool {
 	case update.Message != nil && update.Message.Chat != nil:
 		a.sendText(update.Message.Chat.ID, locale.Text("banned_notice", lang, "reason", html.EscapeString(reason)), "HTML", nil)
 	case update.CallbackQuery != nil:
+		ctx := context.Background()
+		if priorityUpdate(update) {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+			defer cancel()
+		}
 		config := tgbotapi.NewCallbackWithAlert(update.CallbackQuery.ID, locale.Text("banned_notice", lang, "reason", reason))
-		_, _ = telegram.Request(a.bot, config)
+		_, _ = telegram.RequestContext(ctx, a.bot, config)
 	case update.InlineQuery != nil:
 		a.answerInline(update.InlineQuery.ID, nil, lang)
 	}

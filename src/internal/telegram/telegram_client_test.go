@@ -1,13 +1,17 @@
 package telegram
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -38,6 +42,78 @@ func TestSendTelegramDoesNotDuplicateUnsafeSend(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("sendMessage attempts=%d, want 1 to avoid duplicates", got)
+	}
+}
+
+func TestTelegramRateLimitWaitObservesCancellation(t *testing.T) {
+	for _, method := range []string{"editMessageMedia", "sendMediaGroup"} {
+		for _, cancelDuringWait := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/cancel=%t", method, cancelDuringWait), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					var attempts atomic.Int32
+					const requestLimit, uploadLimit = 30 * time.Second, 30 * time.Minute
+					handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if filepath.Base(r.URL.Path) == "getMe" {
+							fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true}}`)
+							return
+						}
+						wantLimit := requestLimit
+						if method == "sendMediaGroup" {
+							wantLimit = uploadLimit
+						}
+						if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) != wantLimit {
+							t.Errorf("request deadline=%v, want %v from now", deadline, wantLimit)
+						}
+						if _, err := io.Copy(io.Discard, r.Body); err != nil {
+							t.Error(err)
+						}
+						switch {
+						case attempts.Add(1) == 1:
+							fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":30}}`)
+						case method == "sendMediaGroup":
+							fmt.Fprint(w, `{"ok":true,"result":[{"message_id":1},{"message_id":2}]}`)
+						default:
+							fmt.Fprint(w, `{"ok":true,"result":true}`)
+						}
+					})
+					client := &http.Client{Transport: DeadlineTransport{Base: handlerClient{handler: handler}, RequestLimit: requestLimit, UploadLimit: uploadLimit}}
+					bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", client)
+					if err != nil {
+						t.Fatal(err)
+					}
+					done := make(chan error, 1)
+					started := time.Now()
+					go func() {
+						if method == "sendMediaGroup" {
+							track := tgbotapi.NewInputMediaAudio(tgbotapi.FileBytes{Name: "test.mp3", Bytes: []byte("fixture")})
+							_, err := SendMediaGroupContext(ctx, bot, tgbotapi.NewMediaGroup(10, []interface{}{track, track}))
+							done <- err
+							return
+						}
+						edit := tgbotapi.EditMessageMediaConfig{
+							BaseEdit: tgbotapi.BaseEdit{InlineMessageID: "inline"},
+							Media:    tgbotapi.NewInputMediaAudio(tgbotapi.FileID("cached")),
+						}
+						_, err := RequestContext(ctx, bot, edit)
+						done <- err
+					}()
+					synctest.Wait()
+					if got := attempts.Load(); got != 1 {
+						t.Errorf("attempts before retry delay elapsed: %d, want 1", got)
+					}
+					if cancelDuringWait {
+						cancel()
+						if err := <-done; !errors.Is(err, context.Canceled) || attempts.Load() != 1 || time.Since(started) != 0 {
+							t.Fatalf("err=%v attempts=%d elapsed=%v; want immediate cancel without retry", err, attempts.Load(), time.Since(started))
+						}
+					} else if err := <-done; err != nil || attempts.Load() != 2 || time.Since(started) < 30*time.Second {
+						t.Fatalf("err=%v attempts=%d elapsed=%v; want successful retry after 30s", err, attempts.Load(), time.Since(started))
+					}
+				})
+			})
+		}
 	}
 }
 
@@ -126,6 +202,10 @@ func retryTestBot(t *testing.T, method string, failures int32) (*tgbotapi.BotAPI
 type handlerClient struct{ handler http.Handler }
 
 func (c handlerClient) Do(req *http.Request) (*http.Response, error) {
+	return c.RoundTrip(req)
+}
+
+func (c handlerClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	c.handler.ServeHTTP(w, req)
 	return w.Result(), nil

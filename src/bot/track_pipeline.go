@@ -80,7 +80,7 @@ func (a *app) orderedTracks(ctx context.Context, count, width int, prepare func(
 			jobs <- next
 		}
 	}
-	return ctx.Err()
+	return nil
 }
 
 // A request enters the normal queue once. Subsequent tracks yield their slots
@@ -163,11 +163,14 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 				track.results[j].URL = items[i].URL
 			}
 			if track.results[j].Error != "" && !track.results[j].TooLarge {
-				a.reportDownloadFailure(track.results[j].Error, sourceHost(track.results[j].URL))
+				a.checkDownloadCookieFailure(track.results[j].Error, sourceHost(track.results[j].URL))
 			}
 		}
 		report.add(a.sendResultsIndividuallyWithSummary(chatID, track.results, format, lang, false, reporter))
-		return ctx.Err()
+		if report.Interrupted {
+			return ctx.Err()
+		}
+		return nil
 	})
 	return report, err
 }

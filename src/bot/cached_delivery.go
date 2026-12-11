@@ -19,6 +19,7 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 		// The outer call retains the original sessions until every item is sent.
 		result.Session = ""
 		if ctx.Err() != nil {
+			report.Interrupted = true
 			report.Failed += len(results) - i
 			break
 		}
@@ -36,6 +37,7 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 				continue
 			}
 			if ctx.Err() != nil {
+				report.Interrupted = true
 				report.Failed += len(results) - i
 				break
 			}
@@ -67,7 +69,7 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 		}
 		report.add(a.sendResultsIndividuallyWithSummary(chatID, []downloadResult{result}, format, lang, false, reporters...))
 	}
-	if summary && ctx.Err() == nil {
+	if summary && !report.Interrupted {
 		a.sendPlaylistSummary(chatID, report, lang)
 	}
 	return report

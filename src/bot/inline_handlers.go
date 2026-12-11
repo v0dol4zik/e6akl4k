@@ -270,51 +270,44 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {
 		}
 		return
 	}
+	userID, messageID := chosen.From.ID, chosen.InlineMessageID
+	if fileID == "" {
+		if !a.beginUserDownload(userID) {
+			a.editInlineText(messageID, inlineMessageText(locale.Text("user_download_active", lang), candidate))
+			return
+		}
+		defer a.finishUserDownload(userID)
+	}
+	// The loading message remains cancellable until its media edit returns, even on a late hit.
+	ctx, cancel := context.WithCancel(a.ctx)
+	defer cancel()
+	a.inline.setActive(chosen.ResultID, inlineActiveDownload{cancel: cancel, userID: userID, inlineMessageID: messageID})
+	defer a.inline.clearActive(chosen.ResultID)
 	if fileID != "" {
-		// Another request cached the track after the results were shown.
 		if a.store != nil {
 			a.store.increment(a.ctx, "cache_hits")
 		}
-		if err := a.editInlineAudio(chosen.InlineMessageID, fileID); err != nil {
+		if err := a.editInlineAudio(ctx, messageID, fileID); err != nil && !a.showInlineCancellation(err, messageID, candidate, lang) {
 			log.Printf("Заменить inline-сообщение на аудио: %v", err)
-			a.editInlineText(chosen.InlineMessageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(err.Error())), candidate))
+			a.editInlineText(messageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(err.Error())), candidate))
 		}
 		return
 	}
-	a.downloadInline(chosen.From.ID, chosen.ResultID, chosen.InlineMessageID, candidate, lang)
+	a.downloadInline(ctx, userID, messageID, candidate, lang)
 }
 
 // downloadInline caches a chosen track through the cache channel and turns its loading message
-// into the audio. Only this function edits the message after the choice, so a cancel tapped at
-// the last moment cannot overwrite a delivered track.
-func (a *app) downloadInline(userID int64, resultID, messageID string, candidate inlineCandidate, lang string) {
-	if !a.beginUserDownload(userID) {
-		a.editInlineText(messageID, inlineMessageText(locale.Text("user_download_active", lang), candidate))
-		return
-	}
-	defer a.finishUserDownload(userID)
-	ctx, cancel := context.WithCancel(a.ctx)
-	defer cancel()
-	a.inline.setActive(resultID, inlineActiveDownload{cancel: cancel, userID: userID, inlineMessageID: messageID})
-	defer a.inline.clearActive(resultID)
-
+// into the audio. The cancel callback only signals the job and never overwrites a delivered track.
+func (a *app) downloadInline(ctx context.Context, userID int64, messageID string, candidate inlineCandidate, lang string) {
 	pending := pendingURL{URL: candidate.URL, Preview: mediaPreview{SourceID: candidate.SourceID, Extractor: candidate.Extractor}}
 	entry, err := a.ensureCachedAudio(ctx, pending, inlineFormat, inlineQuality, nil)
 	if err == nil {
-		// A cancel tapped while the upload finished still wins.
 		err = ctx.Err()
 	}
 	var oversized fileTooLargeError
 	switch {
 	case err == nil:
-	case a.ctx.Err() != nil:
-		a.editInlineText(messageID, inlineMessageText(locale.Text("inline_interrupted", lang), candidate))
-		return
-	case errors.Is(err, context.Canceled):
-		if a.store != nil {
-			a.store.increment(a.ctx, "downloads_cancelled")
-		}
-		a.editInlineText(messageID, inlineMessageText(locale.Text("inline_cancelled", lang), candidate))
+	case a.showInlineCancellation(err, messageID, candidate, lang):
 		return
 	case errors.As(err, &oversized):
 		// Too long for the limit is not a bot failure: it is counted, not reported.
@@ -337,7 +330,10 @@ func (a *app) downloadInline(userID int64, resultID, messageID string, candidate
 			log.Printf("Сохранить inline file_id: %v", err)
 		}
 	}
-	if err := a.editInlineAudio(messageID, entry.FileID); err != nil {
+	if err := a.editInlineAudio(ctx, messageID, entry.FileID); err != nil {
+		if a.showInlineCancellation(err, messageID, candidate, lang) {
+			return
+		}
 		log.Printf("Заменить inline-сообщение на аудио: %v", err)
 		a.reportError(errorReport{Stage: "inline_send", UserID: userID, URL: candidate.URL, Format: "mp3 320", Error: err.Error()})
 		a.editInlineText(messageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(err.Error())), candidate))
@@ -351,14 +347,31 @@ func (a *app) downloadInline(userID int64, resultID, messageID string, candidate
 	}
 }
 
+func (a *app) showInlineCancellation(err error, messageID string, candidate inlineCandidate, lang string) bool {
+	var status string
+	switch {
+	case a.ctx.Err() != nil:
+		status = "inline_interrupted"
+	case errors.Is(err, context.Canceled):
+		status = "inline_cancelled"
+		if a.store != nil {
+			a.store.increment(a.ctx, "downloads_cancelled")
+		}
+	default:
+		return false
+	}
+	a.editInlineText(messageID, inlineMessageText(locale.Text(status, lang), candidate))
+	return true
+}
+
 // editInlineAudio turns an inline message into a cached audio. The file keeps the title,
 // performer and duration it was uploaded with, so no caption repeats them.
-func (a *app) editInlineAudio(inlineMessageID, fileID string) error {
+func (a *app) editInlineAudio(ctx context.Context, inlineMessageID, fileID string) error {
 	edit := tgbotapi.EditMessageMediaConfig{
 		BaseEdit: tgbotapi.BaseEdit{InlineMessageID: inlineMessageID, ReplyMarkup: emptyInlineKeyboard()},
 		Media:    tgbotapi.NewInputMediaAudio(tgbotapi.FileID(fileID)),
 	}
-	_, err := telegram.Request(a.bot, edit)
+	_, err := telegram.RequestContext(ctx, a.bot, edit)
 	return err
 }
 

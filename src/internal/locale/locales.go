@@ -412,7 +412,6 @@ var texts = map[string]map[string]string{
 		"ru": "<b>начинаю загрузку…</b>",
 		"en": "<b>starting download…</b>",
 	},
-	"download_finished": {"ru": "загрузка завершена, отправляю файлы…", "en": "download finished, sending files…"},
 	"download_progress": {
 		"ru": "<b>скачиваю плейлист…</b>\nтекущий трек: <b>{current}/{total}</b>\nосталось: {eta}",
 		"en": "<b>downloading playlist…</b>\ncurrent track: <b>{current}/{total}</b>\nremaining: {eta}",
@@ -445,7 +444,12 @@ var texts = map[string]map[string]string{
 	"eta_less_minute":           {"ru": "меньше минуты", "en": "less than a minute"},
 	"eta_minutes":               {"ru": "около {count} мин.", "en": "about {count} min."},
 	"eta_hours_minutes":         {"ru": "около {hours} ч. {minutes} мин.", "en": "about {hours} h. {minutes} min."},
-	"download_already_finished": {"ru": "загрузка уже завершена или отменена.", "en": "the download has already finished or was cancelled."},
+	"download_inactive":         {"ru": "эта загрузка уже не активна.", "en": "this download is no longer active."},
+	"download_cancel_requested": {"ru": "запрос на отмену принят.", "en": "cancellation requested."},
+	"download_cancelled": {
+		"ru": "загрузка отменена. подтверждено отправленных треков: {sent}. отправка без подтверждения ещё может завершиться.",
+		"en": "download cancelled. confirmed tracks: {sent}. an unconfirmed send may still arrive.",
+	},
 	"download_error": {
 		"ru": "<b>ошибка загрузки:</b> {error}",
 		"en": "<b>download error:</b> {error}",

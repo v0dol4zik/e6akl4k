@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 	"musicbot/src/internal/telegram"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -143,13 +145,13 @@ func (a *app) runDownloadTrace(userID, chatID int64, rawURL string, fresh bool) 
 		}
 		trace.add("production fast/cache path started")
 		a.updateDownloadTraceStatus(status, trace, "cache / fast path")
-		handled, deliveredKey, tooLarge, queueErr := a.tryCachedDownload(ctx, chatID, pending, "mp3", "320", lang, func(position int) {
+		handled, deliveredKey, tooLarge, cacheErr := a.tryCachedDownload(ctx, chatID, pending, "mp3", "320", lang, func(position int) {
 			trace.add("download queue position=%d", position)
 		})
 		trace.add("production fast/cache path handled=%t succeeded=%t too_large=%t", handled, deliveredKey != "", tooLarge)
 		if handled {
-			if queueErr != nil {
-				trace.add("download queue: %s", queueErr)
+			if errors.Is(cacheErr, queue.ErrFull) {
+				trace.add("download queue: %s", cacheErr)
 			}
 			a.finishDownloadTrace(chatID, status, trace)
 			return

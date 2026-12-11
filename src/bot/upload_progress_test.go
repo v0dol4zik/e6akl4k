@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,7 +15,8 @@ func TestProgressFileCanBeReopenedAndReportsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	reporter := &statusReporter{lang: "en", updates: make(chan string, 1), lastPct: -1}
-	progress := newUploadBatchProgress(reporter, 10)
+	progress := newUploadBatchProgress(context.Background(), reporter, 10)
+	defer progress.cancel()
 	file := progressFile{path: path, progress: progress}
 	for attempt := 0; attempt < 2; attempt++ {
 		name, reader, err := file.UploadData()

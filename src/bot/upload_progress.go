@@ -118,12 +118,15 @@ type uploadBatchProgress struct {
 	mu       sync.Mutex
 	reporter *statusReporter
 	ctx      context.Context
+	cancel   context.CancelFunc
 	total    int64
 	files    map[string]int64
 }
 
-func newUploadBatchProgress(reporter *statusReporter, total int64) *uploadBatchProgress {
-	return &uploadBatchProgress{reporter: reporter, ctx: reporterContext(reporter), total: total, files: make(map[string]int64)}
+func newUploadBatchProgress(ctx context.Context, reporter *statusReporter, total int64) *uploadBatchProgress {
+	// Close readers left behind by Telegram's multipart writer even if the job continues.
+	ctx, cancel := context.WithCancel(ctx)
+	return &uploadBatchProgress{reporter: reporter, ctx: ctx, cancel: cancel, total: total, files: make(map[string]int64)}
 }
 
 func (p *uploadBatchProgress) update(path string, read int64) {
@@ -151,6 +154,9 @@ type progressFile struct {
 func (file progressFile) NeedsUpload() bool { return true }
 func (file progressFile) SendData() string  { panic("progressFile must be uploaded") }
 func (file progressFile) UploadData() (string, io.Reader, error) {
+	if file.progress != nil && file.progress.ctx.Err() != nil {
+		return "", nil, file.progress.ctx.Err()
+	}
 	handle, err := os.Open(file.path)
 	if err != nil {
 		return "", nil, err
