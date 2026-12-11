@@ -51,7 +51,13 @@ fi
 [[ "$1 $2 $4" == 'compose --project-directory -f' ]]
 shift 5
 case "$1" in
-  config) ;;
+  config)
+    if [[ -f "$SIM/compose-environment" ]]; then
+      jq -n --slurpfile env "$SIM/compose-environment" '{services:{music_bot:{environment:$env[0]}}}'
+    else
+      printf '%s\n' '{"services":{"music_bot":{"environment":{}}}}'
+    fi
+    ;;
   build)
     printf '%s\n' "$MUSICBOT_IMAGE" >> "$SIM/builds"
     count=$(wc -l < "$SIM/builds")
@@ -80,7 +86,16 @@ case "$1" in
 esac
 MOCK
 printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture/bin/sleep"
-printf '#!/usr/bin/env bash\nexit 99\n' > "$fixture/bin/sqlite3"
+cat > "$fixture/bin/sqlite3" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$1" >> "$SIM/database-checked"
+case "$2" in
+  'PRAGMA quick_check') printf 'ok\n' ;;
+  ".backup "*) path=${2#*.backup }; path=${path:1:-1}; cp -- "$1" "$path" ;;
+  *) exit 99 ;;
+esac
+MOCK
 chmod +x "$fixture/bin/"*
 
 setup() {
@@ -265,6 +280,21 @@ expect_live "$last_id" healthy
 [[ $(<"$SIM/starts") == "$starts_before" ]] || fail 'failed build tried to change the running container'
 [[ $(docker image inspect "$last") == "$last_id" ]] || fail 'failed build overwrote a deployed image'
 [[ $(sudo cat "$state/images" 2>/dev/null || true) == "$state_before" ]] || fail 'failed build changed state'
+
+setup custom-database
+printf '%s\n' '{"DATABASE_PATH":"cache/custom.db"}' > "$SIM/compose-environment"
+printf 'database fixture\n' > "$project/cache/custom.db"
+run deploy fixture:new
+(( rc == 0 )) || fail 'deployment with a custom database failed'
+grep -Fxq "$project/cache/custom.db" "$SIM/database-checked" || fail 'custom database was not checked'
+if ! compgen -G "$project/backups/musicbot-*.db" >/dev/null; then
+  fail 'custom database was not backed up'
+fi
+
+setup unsupported-database
+printf '%s\n' '{"DATABASE_PATH":"/tmp/nonpersistent.db"}' > "$SIM/compose-environment"
+run deploy fixture:new
+(( rc != 0 )) && [[ ! -s "$SIM/starts" ]] || fail 'started a release without a backup-able database path'
 
 (( result == 0 )) && echo 'Deployment and rollback fixtures passed.'
 exit "$result"

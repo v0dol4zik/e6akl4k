@@ -19,7 +19,7 @@ fi
 
 # Do not let APT's needrestart hook restart SSH during bootstrap.
 $SUDO env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get update
-$SUDO env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y ca-certificates curl sqlite3
+$SUDO env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y ca-certificates curl jq sqlite3
 if ! command -v docker >/dev/null 2>&1; then
   architecture="$(dpkg --print-architecture)"
   key_file="$(mktemp)"

@@ -4,7 +4,7 @@ set -Eeuo pipefail
 . "$(dirname -- "${BASH_SOURCE[0]}")/deploy-common.sh"
 TARGET_IMAGE="${1:-${MUSICBOT_IMAGE:-}}"
 
-for command in docker sqlite3; do
+for command in docker jq sqlite3; do
   command -v "$command" >/dev/null 2>&1 || { echo "$command не найден. Сначала запусти ./bootstrap.sh" >&2; exit 1; }
 done
 $SUDO docker compose version >/dev/null
@@ -39,15 +39,34 @@ elif ! $SUDO docker image inspect -- "$TARGET_IMAGE" >/dev/null 2>&1; then
   $SUDO docker pull -- "$TARGET_IMAGE"
 fi
 
-compose_image "$TARGET_IMAGE" config --quiet
+# Compose resolves env_file and interpolation; never print its resolved config.
+container_db="$(compose_image "$TARGET_IMAGE" config --format json | jq -er '
+  def nonempty: select(type == "string" and (gsub("^\\s+|\\s+$"; "") | length > 0)) | gsub("^\\s+|\\s+$"; "");
+  .services.music_bot.environment as $env |
+  ($env.DATABASE_PATH | nonempty) // (
+    (if $env | has("XDG_DATA_HOME") then ($env.XDG_DATA_HOME | nonempty) else "/app/cache" end) //
+    ($env.DOWNLOAD_DIR | nonempty) // "downloads"
+    | . + "/musicbot.db"
+  ) | select(test("[[:cntrl:]]") | not)
+')" || { echo "Не удалось определить DATABASE_PATH из Compose." >&2; exit 1; }
+[[ "$container_db" == /* ]] || container_db="/app/$container_db"
+container_db="$(realpath -ms -- "$container_db")"
+case "$container_db" in
+  /app/cache/*) mount_root="$PROJECT_DIR/cache"; database_path="$mount_root/${container_db#/app/cache/}" ;;
+  /app/downloads/*) mount_root="$PROJECT_DIR/downloads"; database_path="$mount_root/${container_db#/app/downloads/}" ;;
+  *) echo "DATABASE_PATH должен находиться внутри /app/cache или /app/downloads для резервного копирования." >&2; exit 1 ;;
+esac
+mount_root="$($SUDO realpath -m -- "$mount_root")"
+database_path="$($SUDO realpath -m -- "$database_path")"
+[[ "$database_path" == "$mount_root/"* ]] || { echo "DATABASE_PATH выходит за пределы каталога данных." >&2; exit 1; }
 available_kb="$(df -Pk "$PROJECT_DIR" | awk 'NR==2 {print $4}')"
 (( available_kb >= 524288 )) || { echo "Для безопасного деплоя нужно минимум 512 MiB свободного места." >&2; exit 1; }
 
-database_path="$PROJECT_DIR/cache/musicbot.db"
 backup_dir="$PROJECT_DIR/backups"
 $SUDO install -d -m 0700 "$backup_dir" "$state_dir"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
-if $SUDO test -f "$database_path"; then
+if $SUDO test -e "$database_path"; then
+  $SUDO test -f "$database_path" || { echo "DATABASE_PATH не является обычным файлом." >&2; exit 1; }
   $SUDO sqlite3 "$database_path" "PRAGMA quick_check" | grep -qx ok || { echo "SQLite quick_check не прошёл." >&2; exit 1; }
   $SUDO sqlite3 "$database_path" ".backup '$backup_dir/musicbot-$timestamp.db'"
   $SUDO chmod 0600 "$backup_dir/musicbot-$timestamp.db"

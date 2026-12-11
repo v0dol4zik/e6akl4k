@@ -76,7 +76,11 @@ To deploy a prebuilt image, pass its exact tag:
 Before building or pulling, the script keeps a local tag for the image ID of
 the healthy running bot, or uses the last recorded healthy image if no healthy
 bot is running. It validates Compose, free space, and SQLite, creates a
-timestamped database backup, and starts the new image.
+timestamped database backup, and starts the new image. The database path is
+resolved from the Compose configuration. Keep a custom `DATABASE_PATH` inside
+`/app/cache` or `/app/downloads` so `deploy.sh` can back it up on the host. A
+further deployment on an older installation may require `jq`; install it with
+`sudo apt-get install jq` or rerun `bootstrap.sh`.
 
 If startup fails, the container stops or becomes unhealthy, or the health
 check times out, the script tries the previous image. It reports recovery only
