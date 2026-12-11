@@ -144,16 +144,16 @@ func Load() (Config, error) {
 	if cfg.MaxFileSize, err = strictEnvInt64("MAX_FILE_SIZE", MaxFileSize, 1024*1024, fileSizeCap); err != nil {
 		return Config{}, err
 	}
-	if cfg.RateWindow, err = strictEnvDuration("RATE_WINDOW", time.Minute); err != nil {
+	if cfg.RateWindow, err = strictEnvDuration("RATE_WINDOW", time.Minute, false); err != nil {
 		return Config{}, err
 	}
-	if cfg.CacheTTL, err = strictEnvDuration("CACHE_TTL", 180*24*time.Hour); err != nil {
+	if cfg.CacheTTL, err = strictEnvDuration("CACHE_TTL", 180*24*time.Hour, false); err != nil {
 		return Config{}, err
 	}
-	if cfg.ShutdownTimeout, err = strictEnvDuration("SHUTDOWN_TIMEOUT", 30*time.Second); err != nil {
+	if cfg.ShutdownTimeout, err = strictEnvDuration("SHUTDOWN_TIMEOUT", 30*time.Second, false); err != nil {
 		return Config{}, err
 	}
-	if cfg.DiskCheckInterval, err = strictEnvDuration("DISK_CHECK_INTERVAL", 10*time.Minute); err != nil {
+	if cfg.DiskCheckInterval, err = strictEnvDuration("DISK_CHECK_INTERVAL", 10*time.Minute, false); err != nil {
 		return Config{}, err
 	}
 	if cfg.DiskWarningBytes, err = strictEnvInt64("DISK_WARNING_BYTES", 512*1024*1024, 10*1024*1024, 100*1024*1024*1024); err != nil {
@@ -165,10 +165,10 @@ func Load() (Config, error) {
 	if cfg.StatusMessage, err = strictEnvBool("STATUS_MESSAGE", true); err != nil {
 		return Config{}, err
 	}
-	if cfg.CookieCheckInterval, err = strictEnvDuration("COOKIE_CHECK_INTERVAL", 3*time.Hour); err != nil {
+	if cfg.CookieCheckInterval, err = strictEnvDuration("COOKIE_CHECK_INTERVAL", 3*time.Hour, true); err != nil {
 		return Config{}, err
 	}
-	if cfg.ErrorDigestInterval, err = strictEnvDuration("ERROR_DIGEST_INTERVAL", 24*time.Hour); err != nil {
+	if cfg.ErrorDigestInterval, err = strictEnvDuration("ERROR_DIGEST_INTERVAL", 24*time.Hour, true); err != nil {
 		return Config{}, err
 	}
 	if cfg.AdminIDs, err = strictIDSet("ADMIN_IDS", os.Getenv("ADMIN_IDS")); err != nil {
@@ -276,13 +276,17 @@ func strictEnvInt64(key string, fallback, min, max int64) (int64, error) {
 	return parsed, nil
 }
 
-func strictEnvDuration(key string, fallback time.Duration) (time.Duration, error) {
+func strictEnvDuration(key string, fallback time.Duration, allowZero bool) (time.Duration, error) {
 	value := strings.TrimSpace(os.Getenv(key))
 	if value == "" {
 		return fallback, nil
 	}
 	parsed, err := time.ParseDuration(value)
-	if err != nil || parsed <= 0 {
+	// ParseDuration can truncate a negative sub-nanosecond value to zero.
+	if err != nil || strings.HasPrefix(value, "-") || parsed == 0 && !allowZero {
+		if allowZero {
+			return 0, fmt.Errorf("%s должен быть неотрицательной длительностью: %q", key, value)
+		}
 		return 0, fmt.Errorf("%s должен быть положительной длительностью: %q", key, value)
 	}
 	return parsed, nil
