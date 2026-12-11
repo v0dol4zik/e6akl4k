@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 const (
 	telegramRequestTimeout = 30 * time.Second
 	telegramUploadTimeout  = 30 * time.Minute
+	telegramPollTimeout    = 75 * time.Second
+	telegramPollFreshness  = telegramPollTimeout + 15*time.Second
 )
 
 func loadEnv(path string) error {
@@ -111,7 +114,7 @@ func main() {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ResponseHeaderTimeout: 0,
 			IdleConnTimeout:       90 * time.Second,
-		}, RequestLimit: telegramRequestTimeout, UploadLimit: telegramUploadTimeout, PollLimit: 75 * time.Second},
+		}, RequestLimit: telegramRequestTimeout, UploadLimit: telegramUploadTimeout, PollLimit: telegramPollTimeout},
 	}, Secrets: []string{cfg.BotToken}}
 	bot, err := connectTelegram(context.Background(), cfg, telegramHTTP, state)
 	if err != nil {
@@ -136,6 +139,7 @@ func main() {
 	defer stop()
 	startMediaMetricsRecorder(ctx, state)
 	application := newAppWithServices(ctx, bot, dl, state, cfg)
+	application.pollStatus = &updatePollStatus{}
 	dl.onCookieRetry = application.reportCookieRetry
 	go dl.ytdlpVersion()
 	application.startErrorReporter(ctx)
@@ -195,7 +199,7 @@ func main() {
 	if len(pendingUpdates) > 0 {
 		log.Printf("Восстановлено незавершённых Telegram updates: %d", len(pendingUpdates))
 	}
-	updates := startUpdatePoller(ctx, bot, state)
+	updates := startUpdatePoller(ctx, bot, state, application.pollStatus)
 	for {
 		select {
 		case <-ctx.Done():
@@ -223,10 +227,20 @@ func main() {
 	}
 }
 
-func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store) <-chan tgbotapi.Update {
+type updatePollStatus struct {
+	lastSuccess atomic.Pointer[time.Time]
+}
+
+func (s *updatePollStatus) healthy(now time.Time) bool {
+	last := s.lastSuccess.Load()
+	return last != nil && now.Sub(*last) < telegramPollFreshness
+}
+
+func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, status *updatePollStatus) <-chan tgbotapi.Update {
 	result := make(chan tgbotapi.Update)
 	config := tgbotapi.UpdateConfig{
-		Timeout: 60,
+		// The first successful poll should make readiness visible without waiting
+		// a full long-poll interval on an idle bot.
 		AllowedUpdates: []string{
 			tgbotapi.UpdateTypeMessage,
 			tgbotapi.UpdateTypeCallbackQuery,
@@ -239,6 +253,7 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store) 
 		for ctx.Err() == nil {
 			updates, err := bot.GetUpdates(config)
 			if err != nil {
+				status.lastSuccess.Store(nil)
 				log.Printf("Получить Telegram updates: %v", err)
 				select {
 				case <-ctx.Done():
@@ -247,6 +262,9 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store) 
 				}
 				continue
 			}
+			now := time.Now()
+			status.lastSuccess.Store(&now)
+			config.Timeout = 60
 			for _, update := range updates {
 				inserted, err := state.persistUpdate(ctx, update)
 				if err != nil {

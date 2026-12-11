@@ -21,6 +21,7 @@ import (
 type healthReport struct {
 	Status          string `json:"status"`
 	Database        string `json:"database"`
+	TelegramPolling string `json:"telegram_polling,omitempty"`
 	YTDLP           string `json:"yt_dlp"`
 	YTDLPCookies    string `json:"yt_dlp_cookies"`
 	DiskFreeBytes   uint64 `json:"disk_free_bytes"`
@@ -35,6 +36,13 @@ type healthReport struct {
 func (a *app) health(ctx context.Context) (healthReport, bool) {
 	report := healthReport{Status: "ok", Database: "ok", YTDLP: "ok", YTDLPCookies: "ok"}
 	ok := true
+	if a.pollStatus != nil {
+		report.TelegramPolling = "ok"
+		if !a.pollStatus.healthy(time.Now()) {
+			report.TelegramPolling = "unavailable"
+			ok = false
+		}
+	}
 	if a.store == nil || a.store.db.PingContext(ctx) != nil {
 		report.Database = "error"
 		ok = false

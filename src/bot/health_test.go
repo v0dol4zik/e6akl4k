@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
 func TestHealthAndMetricsHandlers(t *testing.T) {
@@ -184,4 +187,62 @@ func TestPrometheusLabelEscaping(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHealthTracksTelegramPolling(t *testing.T) {
+	a, state := newMetricsTestApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	status := &updatePollStatus{}
+	a.pollStatus = status
+	requests := make(chan string, 2)
+	fail := make(chan struct{})
+	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getMe") {
+			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"bot"}}`)
+			return
+		}
+		timeout := r.FormValue("timeout")
+		requests <- timeout
+		if timeout == "60" {
+			<-fail
+			fmt.Fprint(w, `{"ok":false,"error_code":409,"description":"polling conflict"}`)
+			return
+		}
+		fmt.Fprint(w, `{"ok":true,"result":[]}`)
+	})})
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		if report, ok := a.health(ctx); ok != want {
+			t.Fatalf("health=%v report=%+v want=%v", ok, report, want)
+		}
+	}
+	check(false)
+	updates := startUpdatePoller(ctx, bot, state, status)
+	defer func() { cancel(); <-updates }()
+	first := <-requests
+	second := <-requests
+	if report, ok := a.health(ctx); !ok {
+		close(fail)
+		t.Fatalf("a successful empty poll must make the bot ready: %+v", report)
+	}
+	close(fail)
+	if first == "60" || second != "60" {
+		t.Fatalf("first timeout=%q second=%q", first, second)
+	}
+	// The second poll may already have returned an error; verify that it clears readiness.
+	deadline := time.Now().Add(time.Second)
+	for status.healthy(time.Now()) && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	check(false)
+	now := time.Now()
+	status.lastSuccess.Store(&now)
+	check(true)
+	stale := now.Add(-telegramPollFreshness)
+	status.lastSuccess.Store(&stale)
+	check(false)
 }

@@ -113,6 +113,7 @@ type app struct {
 	flights       flightGroup
 	sourceFlights sourceFlightGroup
 	metrics       metricsCache
+	pollStatus    *updatePollStatus
 	errorReports  *errorReporter
 	recognizer    musicRecognizer
 	voiceFiles    tgbotapi.HTTPClient
