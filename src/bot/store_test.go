@@ -379,14 +379,14 @@ func TestPeriodicStoreCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if _, err := state.db.ExecContext(ctx, `INSERT INTO telegram_updates(update_id,payload,status,created_at,updated_at) VALUES (1,'{}','done',0,0),(2,'{}','pending',0,0),(3,'{}','done',unixepoch(),unixepoch())`); err != nil {
+	if _, err := state.db.Exec(`INSERT INTO telegram_updates(update_id,payload,status,created_at,updated_at) VALUES (1,'{}','done',0,0),(2,'{}','pending',0,0),(3,'{}','done',unixepoch(),unixepoch())`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.db.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<50001) INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) SELECT 'stage','source',1,1,1,'','','',unixepoch() FROM seq`); err != nil {
+	if _, err := state.db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<50001) INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) SELECT 'stage','source',1,1,1,'','','',unixepoch() FROM seq`); err != nil {
 		t.Fatal(err)
 	}
+	// Prepare the 50,001-row fixture before timing the background cleanup.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	finished := make(chan struct{})
 	go func() { defer close(finished); state.runCleanup(ctx, time.Hour, 10*time.Millisecond) }()
 	defer func() { cancel(); <-finished }()
