@@ -372,3 +372,40 @@ func TestStoreRecentDownloadsDedupesAndClears(t *testing.T) {
 		t.Fatalf("admin download count must survive clearing: info=%#v ok=%v err=%v", info, ok, err)
 	}
 }
+
+func TestPeriodicStoreCleanup(t *testing.T) {
+	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, err := state.db.ExecContext(ctx, `INSERT INTO telegram_updates(update_id,payload,status,created_at,updated_at) VALUES (1,'{}','done',0,0),(2,'{}','pending',0,0),(3,'{}','done',unixepoch(),unixepoch())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.db.ExecContext(ctx, `WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<50001) INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) SELECT 'stage','source',1,1,1,'','','',unixepoch() FROM seq`); err != nil {
+		t.Fatal(err)
+	}
+	finished := make(chan struct{})
+	go func() { defer close(finished); state.runCleanup(ctx, time.Hour, 10*time.Millisecond) }()
+	defer func() { cancel(); <-finished }()
+	for ctx.Err() == nil {
+		var samples, updates int
+		if err := state.db.QueryRowContext(ctx, "SELECT count(*) FROM media_stage_samples").Scan(&samples); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.db.QueryRowContext(ctx, "SELECT count(*) FROM telegram_updates").Scan(&updates); err != nil {
+			t.Fatal(err)
+		}
+		if samples == 50000 && updates == 2 {
+			var pending int
+			if err := state.db.QueryRowContext(ctx, "SELECT count(*) FROM telegram_updates WHERE update_id=2 AND status='pending'").Scan(&pending); err != nil || pending != 1 {
+				t.Fatalf("pending=%d err=%v", pending, err)
+			}
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatal("retention did not run without a restart")
+}

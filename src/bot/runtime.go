@@ -138,6 +138,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	startMediaMetricsRecorder(ctx, state)
+	go state.runCleanup(ctx, cfg.CacheTTL, 10*time.Minute)
 	application := newAppWithServices(ctx, bot, dl, state, cfg)
 	application.pollStatus = &updatePollStatus{}
 	dl.onCookieRetry = application.reportCookieRetry

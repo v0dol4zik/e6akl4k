@@ -848,6 +848,25 @@ func (s *store) stats(ctx context.Context) (statsSnapshot, error) {
 	return snapshot, rows.Err()
 }
 
+// runCleanup keeps retention active on installations that run without restarts.
+func (s *store) runCleanup(ctx context.Context, ttl, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			err := s.cleanup(checkCtx, ttl)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				log.Printf("Периодическая очистка SQLite: %v", err)
+			}
+		}
+	}
+}
+
 func (s *store) cleanup(ctx context.Context, ttl time.Duration) error {
 	if ttl <= 0 {
 		return nil
