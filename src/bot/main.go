@@ -49,6 +49,8 @@ const (
 	pendingURLTTL          = time.Hour
 	// maxBatchLinks caps how many links from one message are downloaded together.
 	maxBatchLinks = 5
+	// Cap Telegram feedback on the priority lane so the next cancellation can run.
+	cancelFeedbackTimeout = 2 * time.Second
 )
 
 var (
@@ -58,8 +60,9 @@ var (
 )
 
 type deliveryReport struct {
-	Delivered int
-	Failed    int
+	Delivered   int
+	Failed      int
+	Interrupted bool // Cancellation stopped delivery, rather than arriving after its result.
 	// TooLarge lists the failed tracks that did not fit the Telegram upload limit; they are
 	// answered with lighter formats instead of an error.
 	TooLarge []downloadResult
@@ -68,6 +71,7 @@ type deliveryReport struct {
 func (r *deliveryReport) add(other deliveryReport) {
 	r.Delivered += other.Delivered
 	r.Failed += other.Failed
+	r.Interrupted = r.Interrupted || other.Interrupted
 	r.TooLarge = append(r.TooLarge, other.TooLarge...)
 }
 
@@ -401,19 +405,28 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		return
 	}
 	data := callback.Data
-	// Signal cancellation before making a Telegram request that might have to retry.
-	if strings.HasPrefix(data, "cancel_download:") {
-		cancelled := a.cancelActiveDownload(callback)
-		a.answerCallback(callback)
-		a.showDownloadCancel(callback, cancelled)
+	downloadCancel := strings.HasPrefix(data, "cancel_download:")
+	if downloadCancel || strings.HasPrefix(data, "inline_cancel:") {
+		// Signal first. The callback acknowledges the request; only the job reports its outcome.
+		var feedbackKey string
+		if downloadCancel {
+			feedbackKey = "download_inactive"
+			if a.cancelActiveDownload(callback) {
+				feedbackKey = "download_cancel_requested"
+			}
+		} else {
+			a.handleInlineCancel(callback)
+		}
+		ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+		defer cancel()
+		var text string
+		if feedbackKey != "" {
+			text = locale.Text(feedbackKey, a.langOrDefault(callback.From.ID))
+		}
+		a.answerCallback(ctx, callback, text)
 		return
 	}
-	if strings.HasPrefix(data, "inline_cancel:") {
-		a.handleInlineCancel(callback)
-		a.answerCallback(callback)
-		return
-	}
-	a.answerCallback(callback)
+	a.answerCallback(context.Background(), callback, "")
 	if !strings.HasPrefix(data, "setlang:") {
 		a.observeLanguage(callback.From, callback.Message != nil && callback.Message.Chat != nil && callback.Message.Chat.IsPrivate(), true)
 	}
@@ -575,26 +588,44 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 		logMediaStageContext(downloadCtx, "request_processing", sourceHost(url), processingStarted, 0, ok, "mode", operation.mode, "format", format, "quality", quality)
 	}()
+	var confirmedBeforeCancel int
+	markCancelled := func(confirmed int) {
+		confirmedBeforeCancel = confirmed
+		historyStatus = "cancelled"
+		historyError = fmt.Sprintf("%v; confirmed deliveries: %d", context.Canceled, confirmed)
+	}
 	defer func() {
 		if a.store != nil {
 			a.store.recordDownload(a.ctx, userID, sourceHost(url), format+":"+quality, historyStatus, time.Since(historyStarted), historyError, historyKey, pending.Preview.Title, pending.Preview.Artist)
+			switch historyStatus {
+			case "delivered":
+				a.store.increment(a.ctx, "downloads_ok")
+			case "partial":
+				a.store.increment(a.ctx, "downloads_partial")
+			case "failed", "delivery_failed":
+				a.store.increment(a.ctx, "downloads_failed")
+			case "cancelled":
+				a.store.increment(a.ctx, "downloads_cancelled")
+			}
 		}
-		if historyStatus == "delivered" || historyStatus == "partial" {
+		switch historyStatus {
+		case "delivered", "partial":
 			a.deleteStatusMessage(status)
 			a.maybeSendSupportNotice(chatID, userID, lang)
-		}
-		if historyStatus == "too_large" {
+		case "too_large":
 			a.deleteStatusMessage(status)
+		case "cancelled":
+			a.showCancelledDownload(chatID, status, lang, confirmedBeforeCancel)
 		}
 	}()
 	a.mu.Lock()
 	a.active[cancelKey] = activeDownload{cancel: cancel, chatID: chatID, userID: userID}
 	a.mu.Unlock()
 	defer func() {
-		cancel()
 		a.mu.Lock()
 		delete(a.active, cancelKey)
 		a.mu.Unlock()
+		cancel()
 	}()
 	if status != nil {
 		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, starting, *downloadCancelKeyboard(cancelKey, lang))
@@ -607,60 +638,58 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	defer reporter.close()
 	downloadCtx = withStatusReporter(downloadCtx, reporter)
 
-	var trackStarted time.Time
-	var lastProgress time.Time
+	finishDelivery := func(report deliveryReport, err error) bool {
+		if report.Interrupted || errors.Is(err, context.Canceled) {
+			markCancelled(report.Delivered)
+			return false
+		}
+		historyStatus, historyError = deliveryStatus(report), deliveryError(report)
+		if err != nil {
+			historyStatus, historyError = "delivery_failed", err.Error()
+			if report.Delivered > 0 {
+				historyStatus = "partial"
+			} else if errors.Is(err, queue.ErrFull) {
+				historyStatus = "queue_full"
+			}
+		}
+		return true
+	}
 	if len(pending.Batch) > 0 {
 		report, batchErr := a.downloadBatch(downloadCtx, chatID, pending, format, quality, lang, status, reporter)
-		historyStatus = deliveryStatus(report)
-		historyError = deliveryError(report)
-		if batchErr != nil {
-			historyError = batchErr.Error()
-			if errors.Is(batchErr, context.Canceled) || downloadCtx.Err() != nil {
-				historyStatus = "cancelled"
-				if a.store != nil {
-					a.store.increment(a.ctx, "downloads_cancelled")
-				}
-				return
-			}
+		if !finishDelivery(report, batchErr) {
+			return
+		}
+		if batchErr != nil && !errors.Is(batchErr, errDeliveryReported) {
 			if errors.Is(batchErr, queue.ErrFull) {
 				a.restoreURL(urlKey, pending)
 				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
-				return
+			} else {
+				a.handleQueueError(chatID, lang, batchErr, errorReport{Stage: "batch", UserID: userID, Format: format + " " + quality})
 			}
-			a.handleQueueError(chatID, lang, batchErr, errorReport{Stage: "batch", UserID: userID, Format: format + " " + quality})
 			return
 		}
-		a.recordDeliveryMetrics(report)
 		a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, nil)
 		return
 	}
 	if !pending.Preview.IsPlaylist {
 		reporter.stage(locale.Text("stage_cache", lang))
-		if handled, deliveredKey, tooLarge, cacheQueueErr := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
+		if handled, deliveredKey, tooLarge, cacheErr := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
 			if status != nil {
 				a.editStatusMessage(status, locale.Text("queued", lang, "position", strconv.Itoa(position)))
 			}
 		}, reporter); handled {
-			if cacheQueueErr != nil {
-				historyError = cacheQueueErr.Error()
+			switch {
+			case deliveredKey != "":
+				historyKey, historyStatus = deliveredKey, "delivered"
+			case tooLarge:
+				historyStatus = "too_large"
+			case errors.Is(cacheErr, context.Canceled):
+				markCancelled(0)
+			case errors.Is(cacheErr, queue.ErrFull):
+				historyStatus, historyError = "queue_full", cacheErr.Error()
 				reporter.close()
 				a.restoreURL(urlKey, pending)
 				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
-				return
-			}
-			if deliveredKey != "" {
-				historyKey = deliveredKey
-				historyStatus = "delivered"
-				a.recordDeliveryMetrics(deliveryReport{Delivered: 1})
-			}
-			if tooLarge {
-				historyStatus = "too_large"
-			}
-			if deliveredKey == "" && downloadCtx.Err() != nil {
-				historyStatus = "cancelled"
-			}
-			if status != nil && deliveredKey != "" {
-				a.editStatusMessageFinal(status, locale.Text("download_finished", lang))
 			}
 			return
 		}
@@ -673,21 +702,12 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		} else {
 			report, batchErr = a.downloadAndSendPlaylistBatches(downloadCtx, chatID, pending, format, quality, lang, status, reporter)
 		}
-		historyStatus = deliveryStatus(report)
-		historyError = deliveryError(report)
-		a.recordDeliveryMetrics(report)
+		if !finishDelivery(report, batchErr) {
+			return
+		}
 		if batchErr == nil {
 			a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, nil)
-		}
-		if batchErr != nil {
-			historyError = batchErr.Error()
-			if errors.Is(batchErr, context.Canceled) {
-				historyStatus = "cancelled"
-				if a.store != nil {
-					a.store.increment(a.ctx, "downloads_cancelled")
-				}
-				return
-			}
+		} else {
 			if errors.Is(batchErr, queue.ErrFull) {
 				if report.Delivered == 0 {
 					a.restoreURL(urlKey, pending)
@@ -710,12 +730,13 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				}
 				return
 			}
-			a.reportDownloadFailure(batchErr.Error(), sourceHost(url))
+			a.checkDownloadCookieFailure(batchErr.Error(), sourceHost(url))
 			a.reportError(errorReport{Stage: "playlist", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: batchErr.Error()})
 			a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(batchErr.Error())), "HTML", nil)
 		}
 		return
 	}
+	var trackStarted, lastProgress time.Time
 	reporter.stage(locale.Text("stage_source", lang))
 	results, err := a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, func(position int) {
 		if status != nil {
@@ -745,13 +766,11 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	if err != nil {
 		historyError = err.Error()
 		if errors.Is(err, context.Canceled) {
-			historyStatus = "cancelled"
-			if a.store != nil {
-				a.store.increment(a.ctx, "downloads_cancelled")
-			}
+			markCancelled(0)
 			return
 		}
 		if errors.Is(err, queue.ErrFull) {
+			historyStatus = "queue_full"
 			a.restoreURL(urlKey, pending)
 			showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
 			return
@@ -762,13 +781,17 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			return
 		}
 		log.Printf("Ошибка загрузки source=%s user_id=%d: %v", sourceHost(url), userID, err)
-		a.reportDownloadFailure(err.Error(), sourceHost(url))
+		a.checkDownloadCookieFailure(err.Error(), sourceHost(url))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: err.Error()})
 		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 		return
 	}
 	if len(results) == 0 || allFailed(results) {
 		a.downloader.clearSessions(results)
+		if downloadCtx.Err() != nil {
+			markCancelled(0)
+			return
+		}
 		oversized := tooLargeResults(results)
 		if len(results) > 0 && len(oversized) == len(results) {
 			historyStatus = "too_large"
@@ -782,7 +805,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				break
 			}
 		}
-		a.reportDownloadFailure(reason, sourceHost(url))
+		a.checkDownloadCookieFailure(reason, sourceHost(url))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: reason})
 		historyError = reason
 		a.sendText(chatID, locale.Text("nothing_downloaded", lang, "error", reason), "", nil)
@@ -795,39 +818,29 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			validCount++
 		}
 	}
+	var report deliveryReport
+	var deliveryErr error
 	if validCount > playlistZIPThreshold && pending.Delivery == "zip" {
 		_, releaseArchive, queueErr := a.archives.AcquireNotify(downloadCtx, func(position int) {
 			a.editStatusMessage(status, locale.Text("archive_queued", lang, "position", strconv.Itoa(position)))
 		})
 		if queueErr != nil {
-			historyError = queueErr.Error()
 			a.downloader.clearSessions(results)
-			a.restoreURL(urlKey, pending)
-			a.handleQueueError(chatID, lang, queueErr, errorReport{Stage: "archive", UserID: userID, URL: url, Format: format + " " + quality})
+			if finishDelivery(report, queueErr) {
+				a.restoreURL(urlKey, pending)
+				a.handleQueueError(chatID, lang, queueErr, errorReport{Stage: "archive", UserID: userID, URL: url, Format: format + " " + quality})
+			}
 			return
 		}
 		defer releaseArchive()
-		report := a.sendResultsAsZIP(chatID, results, format, lang, reporter)
-		if downloadCtx.Err() != nil {
-			historyStatus = "cancelled"
-			return
-		}
-		historyStatus = deliveryStatus(report)
-		historyError = deliveryError(report)
-		a.recordDeliveryMetrics(report)
+		report, deliveryErr = a.sendZIPArchives(chatID, results, format, lang, nil, reporter)
+	} else {
+		reporter.stage(locale.Text("stage_prepare", lang))
+		report = a.sendResultsIndividually(chatID, results, format, lang, reporter)
+	}
+	if finishDelivery(report, deliveryErr) {
 		a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, singleRequest(pending))
-		return
 	}
-	reporter.stage(locale.Text("stage_prepare", lang))
-	report := a.sendResultsIndividually(chatID, results, format, lang, reporter)
-	if downloadCtx.Err() != nil {
-		historyStatus = "cancelled"
-		return
-	}
-	historyStatus = deliveryStatus(report)
-	historyError = deliveryError(report)
-	a.recordDeliveryMetrics(report)
-	a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, singleRequest(pending))
 }
 
 // singleRequest returns the request itself when it is a single track, so that the lighter-format
@@ -942,6 +955,10 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 		if err != nil {
 			return report, err
 		}
+		if batch.tracks.end == end && !delivered.Interrupted {
+			// The final part reached a result; a late cancel cannot undo it.
+			return report, nil
+		}
 		if err := pipelineCtx.Err(); err != nil {
 			return report, err
 		}
@@ -994,20 +1011,6 @@ func deliveryError(report deliveryReport) string {
 		return ""
 	}
 	return fmt.Sprintf("не доставлено треков: %d", report.Failed)
-}
-
-func (a *app) recordDeliveryMetrics(report deliveryReport) {
-	if a.store == nil {
-		return
-	}
-	switch deliveryStatus(report) {
-	case "delivered":
-		a.store.increment(a.ctx, "downloads_ok")
-	case "partial":
-		a.store.increment(a.ctx, "downloads_partial")
-	case "delivery_failed":
-		a.store.increment(a.ctx, "downloads_failed")
-	}
 }
 
 // needsDeliveryChoice reports whether the user must pick ZIP or individual delivery before the
@@ -1220,19 +1223,23 @@ func (a *app) cancelActiveDownload(callback *tgbotapi.CallbackQuery) bool {
 	return ok
 }
 
-func (a *app) answerCallback(callback *tgbotapi.CallbackQuery) {
-	if _, err := telegram.Request(a.bot, tgbotapi.NewCallback(callback.ID, "")); err != nil {
+func (a *app) answerCallback(ctx context.Context, callback *tgbotapi.CallbackQuery, text string) {
+	if _, err := telegram.RequestContext(ctx, a.bot, tgbotapi.NewCallback(callback.ID, text)); err != nil && ctx.Err() == nil {
 		log.Printf("Не удалось ответить на callback: %v", err)
 	}
 }
 
-func (a *app) showDownloadCancel(callback *tgbotapi.CallbackQuery, cancelled bool) {
-	lang := a.langOrDefault(callback.From.ID)
-	if !cancelled {
-		a.sendText(callback.From.ID, locale.Text("download_already_finished", lang), "", nil)
-		return
+func (a *app) showCancelledDownload(chatID int64, status *tgbotapi.Message, lang string, confirmed int) {
+	ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+	defer cancel()
+	text := locale.Text("download_cancelled", lang, "sent", strconv.Itoa(confirmed))
+	if status != nil && status.Chat != nil {
+		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *emptyInlineKeyboard())
+		if _, err := telegram.SendContext(ctx, a.bot, edit); err == nil || !statusMessageGone(err) {
+			return
+		}
 	}
-	a.safeEdit(callback, locale.Text("cancelled", lang), "", nil)
+	a.sendTextContext(ctx, chatID, text, "", nil)
 }
 
 func (a *app) handlePendingCancel(callback *tgbotapi.CallbackQuery) {
@@ -1274,14 +1281,15 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		size   int64
 	}
 	items := make([]batchAudio, 0, len(results))
-	var tooLarge []downloadResult
+	report := deliveryReport{Failed: len(results)}
 	for i, result := range results {
 		if ctx.Err() != nil {
-			return deliveryReport{Failed: len(results), TooLarge: tooLarge}
+			report.Interrupted = true
+			return report
 		}
 		idx, total := strconv.Itoa(i+1), strconv.Itoa(len(results))
 		if result.TooLarge {
-			tooLarge = append(tooLarge, result)
+			report.TooLarge = append(report.TooLarge, result)
 			continue
 		}
 		if result.Error != "" {
@@ -1297,23 +1305,24 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		}
 		if info.Size() > a.fileLimit() {
 			result.TooLarge, result.Size = true, info.Size()
-			tooLarge = append(tooLarge, result)
+			report.TooLarge = append(report.TooLarge, result)
 			continue
 		}
 		items = append(items, batchAudio{index: i, result: result, size: info.Size()})
 	}
 	if !telegramAudioFormat(format) {
-		sent := 0
 		for _, item := range items {
-			progress := newUploadBatchProgress(reporter, item.size)
+			progress := newUploadBatchProgress(ctx, reporter, item.size)
 			document := tgbotapi.NewDocument(chatID, uploadFileForResult(item.result, progress))
 			document.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			document.ParseMode = "HTML"
 			uploadStarted := time.Now()
-			message, err := telegram.SendContext(ctx, a.bot, document)
+			message, err := telegram.SendContext(progress.ctx, a.bot, document)
+			progress.cancel()
 			logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, item.size, err == nil, "mode", "multipart", "format", format)
 			if err != nil {
 				if ctx.Err() != nil {
+					report.Interrupted = true
 					break
 				}
 				failures.add(item.index+1, err.Error())
@@ -1322,22 +1331,19 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			}
 			a.cacheDeliveredAudio(item.result, format, item.size, message)
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
-			sent++
+			report.Delivered++
+			report.Failed--
 		}
-		summary := locale.Text("all_sent_summary", lang, "sent", strconv.Itoa(sent), "total", strconv.Itoa(len(results)))
-		if sent < len(results) {
-			summary += locale.Text("some_failed_suffix", lang)
+		if showSummary && !report.Interrupted {
+			a.sendPlaylistSummary(chatID, report, lang)
 		}
-		if showSummary && ctx.Err() == nil {
-			a.sendText(chatID, summary, "", nil)
-		}
-		return deliveryReport{Delivered: sent, Failed: len(results) - sent, TooLarge: tooLarge}
+		return report
 	}
-	sent := 0
 	sizes := make([]int64, len(items))
 	for i, item := range items {
 		sizes[i] = item.size
 	}
+groups:
 	for start := 0; start < len(items); {
 		end := mediaGroupEnd(sizes, start)
 		batch := items[start:end]
@@ -1346,7 +1352,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		for _, item := range batch {
 			batchSize += item.size
 		}
-		progress := newUploadBatchProgress(reporter, batchSize)
+		progress := newUploadBatchProgress(ctx, reporter, batchSize)
 		media := make([]interface{}, 0, len(batch))
 		for _, item := range batch {
 			input := tgbotapi.NewInputMediaAudio(uploadFileForResult(item.result, progress))
@@ -1364,18 +1370,20 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			audio := tgbotapi.NewAudio(chatID, uploadFileForResult(batch[0].result, progress))
 			audio.Caption, audio.ParseMode = buildCaption(batch[0].result, batch[0].size, format, lang, batch[0].index+1, len(results)), "HTML"
 			audio.Title, audio.Performer = batch[0].result.Title, batch[0].result.Artist
-			message, err := telegram.SendContext(ctx, a.bot, audio)
+			message, err := telegram.SendContext(progress.ctx, a.bot, audio)
 			sendErr = err
 			delivered = []tgbotapi.Message{message}
 		} else {
-			delivered, sendErr = telegram.SendMediaGroupContext(ctx, a.bot, tgbotapi.NewMediaGroup(chatID, media))
+			delivered, sendErr = telegram.SendMediaGroupContext(progress.ctx, a.bot, tgbotapi.NewMediaGroup(chatID, media))
 		}
+		progress.cancel()
 		logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, batchSize, sendErr == nil, "mode", "multipart", "format", format)
 		if sendErr == nil {
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 		}
 		if sendErr != nil {
 			if ctx.Err() != nil {
+				report.Interrupted = true
 				break
 			}
 			log.Printf("Не удалось отправить группу аудио: %v", sendErr)
@@ -1387,43 +1395,42 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 				continue
 			}
 			for _, item := range batch {
-				fallbackProgress := newUploadBatchProgress(reporter, item.size)
+				fallbackProgress := newUploadBatchProgress(ctx, reporter, item.size)
 				audio := tgbotapi.NewAudio(chatID, uploadFileForResult(item.result, fallbackProgress))
 				audio.Title, audio.Performer = item.result.Title, item.result.Artist
 				audio.Caption, audio.ParseMode = buildCaption(item.result, item.size, format, lang, item.index+1, len(results)), "HTML"
 				fallbackStarted := time.Now()
-				message, err := telegram.SendContext(ctx, a.bot, audio)
+				message, err := telegram.SendContext(fallbackProgress.ctx, a.bot, audio)
+				fallbackProgress.cancel()
 				logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", fallbackStarted, item.size, err == nil, "mode", "multipart_fallback", "format", format)
 				if err != nil {
 					if ctx.Err() != nil {
-						break
+						report.Interrupted = true
+						break groups
 					}
 					failures.add(item.index+1, err.Error())
 					a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 					continue
 				}
-				delivered = []tgbotapi.Message{message}
-				a.cacheDeliveredAudio(item.result, format, item.size, delivered[0])
+				a.cacheDeliveredAudio(item.result, format, item.size, message)
 				mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
-				sent++
+				report.Delivered++
+				report.Failed--
 			}
 			continue
 		}
 		for i, message := range delivered {
 			if i < len(batch) {
 				a.cacheDeliveredAudio(batch[i].result, format, batch[i].size, message)
-				sent++
+				report.Delivered++
+				report.Failed--
 			}
 		}
 	}
-	summary := locale.Text("all_sent_summary", lang, "sent", strconv.Itoa(sent), "total", strconv.Itoa(len(results)))
-	if sent < len(results) {
-		summary += locale.Text("some_failed_suffix", lang)
+	if showSummary && !report.Interrupted {
+		a.sendPlaylistSummary(chatID, report, lang)
 	}
-	if showSummary && ctx.Err() == nil {
-		a.sendText(chatID, summary, "", nil)
-	}
-	return deliveryReport{Delivered: sent, Failed: len(results) - sent, TooLarge: tooLarge}
+	return report
 }
 
 func (a *app) cacheDeliveredAudio(result downloadResult, format string, size int64, delivered tgbotapi.Message) {
@@ -1439,11 +1446,6 @@ func (a *app) cacheDeliveredAudio(result downloadResult, format string, size int
 	if entry.FileID != "" {
 		_ = a.store.putCachedAudio(a.ctx, entry)
 	}
-}
-
-func (a *app) sendResultsAsZIP(chatID int64, results []downloadResult, format, lang string, reporters ...*statusReporter) deliveryReport {
-	report, _ := a.sendZIPArchives(chatID, results, format, lang, nil, reporters...)
-	return report
 }
 
 // playlistPart is one batch of a playlist delivered in batches: its first and last track and
@@ -1465,6 +1467,9 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 	}
 	ctx := reporterContext(reporter)
 	defer a.downloader.clearSessions(results)
+	if err := ctx.Err(); err != nil {
+		return deliveryReport{}, err
+	}
 
 	failures := deliveryFailures{total: len(results)}
 	defer func() { a.reportDeliveryFailures("zip", chatID, format, failures) }()
@@ -1560,7 +1565,8 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 			}
 			continue
 		}
-		document := tgbotapi.NewDocument(chatID, progressFile{path: zipPath, progress: newUploadBatchProgress(reporter, info.Size())})
+		progress := newUploadBatchProgress(ctx, reporter, info.Size())
+		document := tgbotapi.NewDocument(chatID, progressFile{path: zipPath, progress: progress})
 		partLine := ""
 		switch {
 		case part != nil && len(chunks) > 1:
@@ -1573,7 +1579,8 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		document.Caption = locale.Text("zip_caption", lang, "count", strconv.Itoa(len(chunk)), "size", humanSize(info.Size(), lang), "fmt", strings.ToUpper(format), "skipped", skippedLine+partLine)
 		document.ParseMode = "HTML"
 		uploadStarted := time.Now()
-		_, err = telegram.SendContext(ctx, a.bot, document)
+		_, err = telegram.SendContext(progress.ctx, a.bot, document)
+		progress.cancel()
 		logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), err == nil, "mode", "zip", "format", format)
 		_ = os.Remove(zipPath)
 		if err != nil {
@@ -1587,7 +1594,7 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		delivered += len(chunk)
 		mediaOperationFromContext(ctx).delivered(ctx)
 	}
-	if delivered > 0 && part == nil && ctx.Err() == nil {
+	if delivered > 0 && part == nil {
 		a.sendText(chatID, locale.Text("zip_sent", lang), "", nil)
 	}
 	return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, nil
@@ -1698,14 +1705,20 @@ func (a *app) handleHelpSection(callback *tgbotapi.CallbackQuery) {
 }
 
 func (a *app) sendText(chatID int64, text, parseMode string, markup *tgbotapi.InlineKeyboardMarkup) *tgbotapi.Message {
+	return a.sendTextContext(context.Background(), chatID, text, parseMode, markup)
+}
+
+func (a *app) sendTextContext(ctx context.Context, chatID int64, text, parseMode string, markup *tgbotapi.InlineKeyboardMarkup) *tgbotapi.Message {
 	message := tgbotapi.NewMessage(chatID, text)
 	message.ParseMode = parseMode
 	if markup != nil {
 		message.ReplyMarkup = *markup
 	}
-	sent, err := telegram.Send(a.bot, message)
+	sent, err := telegram.SendContext(ctx, a.bot, message)
 	if err != nil {
-		log.Printf("Не удалось отправить сообщение в чат %d: %v", chatID, err)
+		if ctx.Err() == nil {
+			log.Printf("Не удалось отправить сообщение в чат %d: %v", chatID, err)
+		}
 		return nil
 	}
 	return &sent

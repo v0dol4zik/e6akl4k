@@ -144,14 +144,27 @@ func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chat
 }
 
 func Request(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (*tgbotapi.APIResponse, error) {
+	return RequestContext(context.Background(), bot, config)
+}
+
+func RequestContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (*tgbotapi.APIResponse, error) {
 	var response *tgbotapi.APIResponse
 	var err error
+	bot = botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return response, err
+		}
 		response, err = bot.Request(config)
+		if err != nil && ctx.Err() != nil {
+			return response, ctx.Err()
+		}
 		if !retryableTelegramResponse(err, true) || attempt+1 == telegramMaxAttempts {
 			return response, err
 		}
-		telegramSleep(telegramRetryDelay(err, attempt))
+		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+			return response, err
+		}
 	}
 	return response, err
 }

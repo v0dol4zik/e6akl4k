@@ -138,7 +138,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 		}
 		if ctx.Err() == nil {
 			log.Printf("Ошибка загрузки трека из списка source=%s: %v", sourceHost(candidate.URL), err)
-			a.reportDownloadFailure(err.Error(), sourceHost(candidate.URL))
+			a.checkDownloadCookieFailure(err.Error(), sourceHost(candidate.URL))
 		}
 		failed.Error = line + ": " + err.Error()
 		return failed
@@ -150,7 +150,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 		result.URL = candidate.URL
 	}
 	if result.Error != "" && !result.TooLarge {
-		a.reportDownloadFailure(result.Error, sourceHost(candidate.URL))
+		a.checkDownloadCookieFailure(result.Error, sourceHost(candidate.URL))
 		result.Error = line + ": " + result.Error
 	}
 	return result

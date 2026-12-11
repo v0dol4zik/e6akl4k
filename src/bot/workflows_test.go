@@ -655,7 +655,7 @@ func TestBatchWithOneFailedDownloadIsPartial(t *testing.T) {
 		t.Fatalf("the failed link must be reported: %#v", calls)
 	}
 	stats, err := h.state.stats(context.Background())
-	if err != nil || stats.DownloadsPartial != 1 || stats.DownloadsOK != 0 {
+	if err != nil || stats.DownloadsPartial != 1 || stats.DownloadsOK != 0 || stats.DownloadsFailed != 0 || stats.Cancelled != 0 {
 		t.Fatalf("stats=%#v err=%v", stats, err)
 	}
 	var status string

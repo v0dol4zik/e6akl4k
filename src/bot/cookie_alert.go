@@ -194,6 +194,11 @@ func (a *app) reportDownloadFailure(message, source string) {
 	if a.store != nil {
 		a.store.increment(a.ctx, "downloads_failed")
 	}
+	a.checkDownloadCookieFailure(message, source)
+}
+
+// Track-level and cache errors may inform cookie checks without counting another job.
+func (a *app) checkDownloadCookieFailure(message, source string) {
 	cookie := isCookieFailure(message)
 	if !cookie && isYouTubeSource(source) && isForbiddenFailure(message) {
 		cookie = a.cookieAlerts.recordForbidden()
