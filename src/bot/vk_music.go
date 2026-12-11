@@ -321,6 +321,25 @@ func vkMusicErrorMessage(code string) string {
 	}
 }
 
+func vkFixedMP3(rawURL, format, quality string) bool {
+	_, vk := parseVKMusicURL(rawURL)
+	return vk && format == "mp3" && (quality == "128" || quality == "320")
+}
+
+// ExtractAudio copies an already-MP3 stream even with --audio-quality set.
+// VK's fixed-bitrate modes must encode explicitly, irrespective of the source codec.
+func (d *downloader) encodeVKMP3(ctx context.Context, path, quality string) (string, error) {
+	out := path + ".encoded.mp3"
+	bin := firstNonEmpty(d.ffmpegBin, "ffmpeg")
+	cmd := exec.CommandContext(ctx, bin, "-nostdin", "-loglevel", "error", "-n", "-i", path,
+		"-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", quality+"k", out)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(out)
+		return "", fmt.Errorf("не удалось перекодировать VK в MP3 %s: %w", quality, err)
+	}
+	return out, nil
+}
+
 // A session may be allowed only a preview. Validate the finished file against
 // VK's track duration before it can enter Telegram or the persistent cache.
 func (d *downloader) verifyVKMusicAudio(ctx context.Context, path string, expected int) error {

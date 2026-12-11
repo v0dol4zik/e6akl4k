@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -245,5 +246,38 @@ func TestVKCookieJarKeepsLoginDomainCookies(t *testing.T) {
 	}
 	if _, ok := parseVKMusicURL("https://login.vk.ru/audio123_456"); ok {
 		t.Fatal("a login-domain URL was accepted as a track")
+	}
+}
+
+func TestVKFixedMP3EncodesExistingMP3(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	ffprobe, err := exec.LookPath("ffprobe")
+	if err != nil {
+		t.Skip("ffprobe unavailable")
+	}
+	d := &downloader{ffmpegBin: ffmpeg}
+	input := filepath.Join(t.TempDir(), "source.mp3")
+	if output, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "libmp3lame", "-b:a", "192k", input).CombinedOutput(); err != nil {
+		t.Fatalf("generate MP3: %v: %s", err, output)
+	}
+	const track = "https://vk.ru/audio1_2"
+	if vkFixedMP3(track, "mp3", "best") || !vkFixedMP3(track, "mp3", "128") || vkFixedMP3("https://youtu.be/aaaaaaaaaaa", "mp3", "128") {
+		t.Fatal("wrong selection of VK encoder")
+	}
+	for _, quality := range []string{"128", "320"} {
+		out, err := d.encodeVKMP3(context.Background(), input, quality)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "default=nw=1:nk=1", out).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(output)) != quality+"000" {
+			t.Fatalf("bitrate: %q, err=%v", output, err)
+		}
+		if err := os.Remove(out); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

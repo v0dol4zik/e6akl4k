@@ -169,19 +169,6 @@ func probeJSONDownloaded(manifest string) bool {
 	return err == nil && len(downloaded) > 0
 }
 
-// sourceAlreadyMp3 reports a source that yields ready mp3 files, where re-encoding
-// the same audio would only burn CPU. VK singles are the known case.
-func sourceAlreadyMp3(url, format string) bool {
-	_, ok := parseVKMusicURL(url)
-	if !ok || format != "mp3" {
-		return false
-	}
-	if strings.Contains(url, "/audio_playlist") || strings.Contains(url, "/music/album/") {
-		return false
-	}
-	return true
-}
-
 // regularFilePaths lists the regular files of a session directory for cleanup.
 func regularFilePaths(root string) []string {
 	var paths []string

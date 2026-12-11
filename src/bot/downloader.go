@@ -607,7 +607,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 	}
 
 	var vkCover <-chan []byte
-	if !isPlaylist && sourceAlreadyMp3(url, format) {
+	if target, vk := parseVKMusicURL(url); vk && !target.Playlist && !isPlaylist && format == "mp3" {
 		vkCover = fetchVKCoverAsync(ctx, firstNonEmpty(info.SmallThumbnail, info.Thumbnail))
 	}
 	manifest := filepath.Join(sessionDir, "manifest.jsonl")
@@ -666,6 +666,19 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		if !valid {
 			results[resultIndex].Error = "Файл не найден: " + results[resultIndex].Title
 			continue
+		}
+		if vkFixedMP3(url, format, quality) {
+			encoded, err := d.encodeVKMP3(ctx, path, quality)
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				_ = os.Remove(path)
+				results[resultIndex].Error = err.Error()
+				continue
+			}
+			_ = os.Remove(path)
+			path = encoded
 		}
 		results[resultIndex].FilePath = path
 		results[resultIndex].applyManifest(downloaded[match], format, quality)
@@ -772,13 +785,10 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		if !vkSingle {
 			args = append(args, "--max-sleep-interval", "3")
 		}
-		if !vkSingle || !sourceAlreadyMp3(url, format) {
+		if !vkSingle || format != "mp3" {
 			args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
 		}
-		if sourceAlreadyMp3(url, format) {
-			// VK single tracks arrive as ready mp3 files from the extractor: skipping
-			// --extract-audio saves a full LAME re-encode of the same audio.
-		} else {
+		if !vkFixedMP3(url, format, quality) {
 			args = append(args, "--extract-audio")
 			args = append(args, audioFormatArgs(format, quality)...)
 			if format == "m4a" {

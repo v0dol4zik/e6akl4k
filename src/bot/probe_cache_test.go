@@ -62,28 +62,6 @@ func TestMaybeCacheProbeJSONKeepsSinglesOnly(t *testing.T) {
 	}
 }
 
-func TestSourceAlreadyMp3(t *testing.T) {
-	if !sourceAlreadyMp3("https://vk.ru/audio700781870_456239768_47d170798742400f46", "mp3") {
-		t.Fatal("a VK single audio must skip re-encoding for mp3 targets")
-	}
-	if !sourceAlreadyMp3("https://vk.com/audio700781870_456239768", "mp3") {
-		t.Fatal("vk.com single audio must skip re-encoding too")
-	}
-	for _, url := range []string{
-		"https://vk.ru/audio_playlist700781870_1",
-		"https://vk.ru/music/album/x",
-		"https://www.youtube.com/watch?v=aaaaaaaaaaa",
-		"https://soundcloud.com/artist/track",
-	} {
-		if sourceAlreadyMp3(url, "mp3") {
-			t.Fatalf("no re-encode fast path must apply to %q", url)
-		}
-	}
-	if sourceAlreadyMp3("https://vk.ru/audio1_2", "m4a") || sourceAlreadyMp3("https://vk.ru/audio1_2", "flac") {
-		t.Fatal("the fast path only makes sense for mp3 targets")
-	}
-}
-
 func TestProbeJSONDownloaded(t *testing.T) {
 	dir := t.TempDir()
 	if probeJSONDownloaded(filepath.Join(dir, "missing.json")) {

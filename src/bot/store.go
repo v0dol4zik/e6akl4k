@@ -262,8 +262,39 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 			return err
 		}
 	}
-	_, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS download_history_user_id ON download_history(user_id, id)`)
-	return err
+	if _, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS download_history_user_id ON download_history(user_id, id)`); err != nil {
+		return err
+	}
+	return s.invalidateLegacyVKBitrateCache(ctx)
+}
+
+func (s *store) invalidateLegacyVKBitrateCache(ctx context.Context) error {
+	const marker = "vk_fixed_mp3_cache_v1"
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO metadata(name,value) VALUES (?, '1')`, marker)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if inserted > 0 {
+		// These cached files may contain the original source bitrate rather than the label.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM audio_cache WHERE format='mp3' AND quality IN ('128','320')
+AND (source IN ('vk.ru','www.vk.ru','m.vk.ru','music.vk.ru','vk.com','www.vk.com','m.vk.com','music.vk.com')
+OR cache_key GLOB 'vk_music:*')`); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM audio_fingerprints WHERE cache_key NOT IN (SELECT cache_key FROM audio_cache)`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *store) addAdmin(ctx context.Context, userID, actorID int64) (bool, error) {
