@@ -151,7 +151,9 @@ func (a *app) runDownloadTrace(userID, chatID int64, rawURL string, fresh bool) 
 		trace.add("production fast/cache path handled=%t succeeded=%t too_large=%t", handled, deliveredKey != "", tooLarge)
 		if handled {
 			if errors.Is(cacheErr, queue.ErrFull) {
-				trace.add("download queue: %s", cacheErr)
+				trace.add("download queue: %s", redactTraceText(cacheErr.Error()))
+			} else if cacheErr != nil {
+				trace.add("production fast/cache path error: %s", redactTraceText(cacheErr.Error()))
 			}
 			a.finishDownloadTrace(chatID, status, trace)
 			return

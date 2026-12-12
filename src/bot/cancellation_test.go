@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -435,6 +437,15 @@ func TestDownloadFailureOrCancellationHasOneOutcome(t *testing.T) {
 			}
 			h.app.startDownload(10, 10, key, "mp3", "320", "en", nil)
 			calls := checkDownloadOutcome(t, h, tc.wantStatus, 0)
+			if tc.cached && tc.wantStatus == "failed" {
+				var detail string
+				if err := h.state.db.QueryRow(`SELECT error FROM download_history`).Scan(&detail); err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(detail, "delivery rejected") {
+					t.Errorf("cached failure lost its reason: %q", detail)
+				}
+			}
 			var errorsShown, wantAck, wantErrors int
 			for _, call := range calls {
 				if call.method == "sendMessage" && strings.Contains(call.text, "delivery rejected") {
@@ -451,6 +462,52 @@ func TestDownloadFailureOrCancellationHasOneOutcome(t *testing.T) {
 				t.Errorf("attempts=%d acks=%d errors=%d, want 1/%d/%d", attempts, acknowledgements, errorsShown, wantAck, wantErrors)
 			}
 		})
+	}
+}
+
+func TestLateCancelPreservesUnavailablePlaylistTrack(t *testing.T) {
+	h := newBatchHarness(t)
+	// The source has already returned its one unavailable entry when the probe is logged.
+	script := `#!/bin/sh
+printf '%s' '{"_type":"playlist","id":"PL1","title":"Unavailable playlist","entries":[null]}'
+`
+	if err := os.WriteFile(h.app.downloader.bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logger, logOutput, logFlags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(logOutput)
+		log.SetFlags(logFlags)
+	})
+	var requested bool
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{
+		ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
+			if attr.Key == "stage" && attr.Value.String() == "source_probe" {
+				requested = h.app.cancelActiveDownload(activeCancelButton(t, h))
+			}
+			return attr
+		},
+	})))
+
+	key, err := h.app.storeURL(pendingURL{
+		URL: "https://www.youtube.com/playlist?list=PL1", ChatID: 10, UserID: 10,
+		Preview: mediaPreview{IsPlaylist: true, TrackCount: 1},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.startDownload(10, 10, key, "mp3", "320", "en", nil)
+	if !requested {
+		t.Fatal("cancellation was not requested after the source responded")
+	}
+	checkDownloadOutcome(t, h, "failed", 0)
+	var detail string
+	if err := h.state.db.QueryRow(`SELECT error FROM download_history`).Scan(&detail); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(detail, "недоступен или заблокирован") {
+		t.Errorf("unavailable track lost its failure reason: %q", detail)
 	}
 }
 

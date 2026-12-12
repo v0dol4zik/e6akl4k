@@ -690,6 +690,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				reporter.close()
 				a.restoreURL(urlKey, pending)
 				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
+			case cacheErr != nil:
+				historyError = cacheErr.Error()
 			}
 			return
 		}
@@ -787,11 +789,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		return
 	}
 	if len(results) == 0 || allFailed(results) {
+		// The source returned an outcome. A late cancellation must preserve it.
 		a.downloader.clearSessions(results)
-		if downloadCtx.Err() != nil {
-			markCancelled(0)
-			return
-		}
 		oversized := tooLargeResults(results)
 		if len(results) > 0 && len(oversized) == len(results) {
 			historyStatus = "too_large"
