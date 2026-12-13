@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  go:
+    name: Go (${{ matrix.toolchain }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [docker, stable]
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the release tool versions
+        id: versions
+        run: |
+          go_version=$(sed -nE 's/^FROM golang:([0-9]+\.[0-9]+\.[0-9]+)-.* AS build$/\1/p' Dockerfile)
+          yt_version=$(sed -nE 's/^ARG YTDLP_VERSION=([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' Dockerfile)
+          [[ -n "$go_version" && -n "$yt_version" ]]
+          echo "go=$go_version" >> "$GITHUB_OUTPUT"
+          echo "yt=$yt_version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ matrix.toolchain == 'docker' && steps.versions.outputs.go || 'stable' }}
+      - name: Install local media test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends ffmpeg python3-venv
+          python3 -m venv "$RUNNER_TEMP/media"
+          "$RUNNER_TEMP/media/bin/pip" install --only-binary=:all: --no-deps 'yt-dlp==${{ steps.versions.outputs.yt }}'
+          echo "$RUNNER_TEMP/media/bin" >> "$GITHUB_PATH"
+      - name: Check formatting, modules and release build
+        if: matrix.toolchain == 'docker'
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [[ -n "$unformatted" ]]; then printf 'Run gofmt on:\n%s\n' "$unformatted"; exit 1; fi
+          go mod download
+          go mod verify
+          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/musicbot" ./src/bot
+          go vet ./...
+          git diff --exit-code -- go.mod go.sum
+      - name: Test release toolchain
+        if: matrix.toolchain == 'docker'
+        run: go test -count=1 ./...
+      - name: Test stable Go with the race detector
+        if: matrix.toolchain == 'stable'
+        run: go test -race -count=1 ./...
+
+  fixtures:
+    name: Scripts and offline fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install fixture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends jq shellcheck sqlite3
+          docker compose version
+      - name: Check shell scripts
+        run: |
+          for script in *.sh tests/*.sh; do bash -n "$script"; done
+          # deploy-common.sh is sourced by both entry points.
+          shellcheck -x -S warning bootstrap.sh deploy.sh rollback.sh tests/*.sh
+      - name: Check Python adapters without provider sessions
+        working-directory: src/internal/extractors
+        run: |
+          python3 -m compileall -q .
+          python3 -B vk/vk_music_bootstrap_test.py vk/vk_music_extractor.py
+      - name: Bootstrap preflight
+        run: bash tests/bootstrap_test.sh
+      - name: SQLite backup, deploy and rollback fixtures
+        run: bash tests/deploy_test.sh
+      - name: Compose configuration (no containers)
+        run: bash tests/compose_lifecycle_test.sh
