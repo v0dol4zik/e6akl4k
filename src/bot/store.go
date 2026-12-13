@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -95,7 +96,8 @@ func openStore(path string) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(absolute), 0o700); err != nil {
 		return nil, fmt.Errorf("создать каталог базы: %w", err)
 	}
-	db, err := sql.Open("sqlite", "file:"+absolute+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	uri := url.URL{Scheme: "file", Path: absolute}
+	db, err := sql.Open("sqlite", uri.String()+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +107,10 @@ func openStore(path string) (*store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	_ = os.Chmod(absolute, 0o600)
+	if err := os.Chmod(absolute, 0600); err != nil {
+		db.Close()
+		return nil, err
+	}
 	_ = os.Chmod(absolute+"-wal", 0o600)
 	_ = os.Chmod(absolute+"-shm", 0o600)
 	return s, nil

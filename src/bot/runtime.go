@@ -80,6 +80,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	if err := checkPersistentPath(cfg.DatabasePath); err != nil {
+		log.Fatal(err)
+	}
+	clearAbandonedSessions(dl.downloadDir)
+	sessions, err := createSessionRoot(dl.downloadDir)
+	if err != nil {
+		log.Fatalf("Временные сессии: %v", err)
+	}
+	defer sessions.Close()
+	dl.downloadDir = sessions.Name()
 	dl.maxPlaylistTracks = cfg.MaxPlaylistTracks
 	dl.ytdlpSleepRequests = cfg.YTDLPSleepRequests
 	dl.ytdlpFragments = cfg.YTDLPFragments

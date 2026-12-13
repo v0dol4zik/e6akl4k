@@ -312,7 +312,6 @@ func newDownloader(downloadDir string, maxFileSize int64) (*downloader, error) {
 	if err := checkWritableDir(absoluteDir); err != nil {
 		return nil, fmt.Errorf("каталог загрузок недоступен для записи: %w", err)
 	}
-	clearAbandonedSessions(absoluteDir)
 	if cacheDir := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); cacheDir != "" {
 		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 			return nil, fmt.Errorf("создать каталог кэша: %w", err)
@@ -353,8 +352,8 @@ func newDownloader(downloadDir string, maxFileSize int64) (*downloader, error) {
 		ffmpegBin:         ffmpegBin,
 		downloadDir:       absoluteDir,
 		cookiesFile:       cookiesFile,
-		vkCookiesFile:     strings.TrimSpace(os.Getenv("VK_COOKIES_FILE")),
-		yandexCookiesFile: strings.TrimSpace(os.Getenv("YANDEX_COOKIES_FILE")),
+		vkCookiesFile:     firstNonEmpty(strings.TrimSpace(os.Getenv("VK_COOKIES_FILE")), filepath.Join(filepath.Dir(absoluteDir), "vk-cookies.txt")),
+		yandexCookiesFile: firstNonEmpty(strings.TrimSpace(os.Getenv("YANDEX_COOKIES_FILE")), filepath.Join(filepath.Dir(absoluteDir), "yandex-cookies.txt")),
 		maxFileSize:       maxFileSize,
 		maxPlaylistTracks: maxPlaylistTracks,
 		probeCache:        newProbeJSONCache(),
@@ -1438,25 +1437,6 @@ func checkWritableDir(path string) error {
 		return err
 	}
 	return os.Remove(name)
-}
-
-func clearAbandonedSessions(root string) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		log.Printf("Не удалось проверить старые сессии: %v", err)
-		return
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || (len(entry.Name()) != 8 && len(entry.Name()) != 16) {
-			continue
-		}
-		if _, err := hex.DecodeString(entry.Name()); err != nil {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
-			log.Printf("Не удалось удалить старую сессию %s: %v", entry.Name(), err)
-		}
-	}
 }
 
 func (d *downloader) validAudioPath(sessionDir, path string) (string, bool) {

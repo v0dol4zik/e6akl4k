@@ -129,6 +129,10 @@ The bot needs to post, edit, and pin messages in the error chat. In a channel th
 
 Cookie checks share one gate across the schedule, failure detector and administrator check button. They use download capacity and a disk reservation, with a two-minute deadline and an 8 MiB audio limit; temporary cookies and audio are deleted. The check parses an authenticated private Watch Later response and downloads a fixed public test track without cache or anonymous retries. Playlist contents and signed media URLs are never logged or persisted. Results are stored atomically with a file SHA-256 and checker version: replacing cookies invalidates the result, and a new check starts within a minute when scheduling is enabled. Legacy login-only successes are rechecked on startup. A passing test confirms that track at that time; it does not guarantee that every YouTube video is accessible.
 
+## Temporary sessions and database paths
+
+Each bot process uses a private, locked `.musicbot-sessions-*` directory under `DOWNLOAD_DIR`. Startup reclaims only marked, unlocked directories. Old unmarked download directories must be reviewed manually. Keep persistent files outside that reserved namespace. `DATABASE_PATH` is a literal filesystem path, not a SQLite URI. If an older installation used `?`, `#` or percent escapes, verify and back up the actual database before upgrading: older versions could have opened a different file.
+
 ## Download disk space
 
 Local media jobs share space on `DOWNLOAD_DIR`, including single tracks,

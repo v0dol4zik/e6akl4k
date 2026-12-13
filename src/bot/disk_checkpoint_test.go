@@ -522,22 +522,26 @@ func TestFinalReviewRestartDoesNotForgetOrDoubleChargeLeftovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, stuck := filepath.Join(dir, "aaaaaaaa"), filepath.Join(dir, "bbbbbbbb")
+	abandoned, err := createSessionRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := abandoned.Name()
+	abandoned.Close()
+	live, err := createSessionRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	stuck := live.Name()
 	for _, session := range []string{old, stuck} {
-		if err := os.Mkdir(session, 0700); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.WriteFile(filepath.Join(session, "audio.mp3"), make([]byte, unit), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Chmod(stuck, 0500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(stuck, 0700) })
 	clearAbandonedSessions(dir)
 	if _, err := os.Stat(old); !os.IsNotExist(err) || regularFileSize(filepath.Join(stuck, "audio.mp3")) != unit {
-		t.Fatalf("expected cleanup to succeed for one session and fail for the other; old stat=%v", err)
+		t.Fatalf("expected cleanup to succeed for one session and skip the active one; old stat=%v", err)
 	}
 	budget := newDiskBudget(readFree, baseline-3*unit)
 	claim, err := budget.reserve(t.Context(), unit+unit/2, false, nil)
