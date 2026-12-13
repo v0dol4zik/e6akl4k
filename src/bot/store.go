@@ -553,6 +553,8 @@ WHERE user_id>0 AND user_id<>? ORDER BY user_id`, senderID)
 	return recipients, muted, rows.Err()
 }
 
+const telegramUsernameTTL = 30 * 24 * time.Hour
+
 func normalizeTelegramUsername(value string) (string, bool) {
 	value = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(value), "@"))
 	if len(value) < 5 || len(value) > 32 {
@@ -597,7 +599,8 @@ func (s *store) telegramUserIDByUsername(ctx context.Context, username string) (
 		return 0, false, nil
 	}
 	var userID int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM telegram_users WHERE username=? ORDER BY updated_at DESC LIMIT 1`, username).Scan(&userID)
+	err := s.db.QueryRowContext(ctx, `SELECT user_id FROM telegram_users WHERE username=? AND updated_at > ? ORDER BY updated_at DESC LIMIT 1`,
+		username, time.Now().Add(-telegramUsernameTTL).Unix()).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -607,7 +610,8 @@ func (s *store) telegramUserIDByUsername(ctx context.Context, username string) (
 // telegramUsername returns the last observed username for a user, or "" when none is known.
 func (s *store) telegramUsername(ctx context.Context, userID int64) string {
 	var username string
-	if err := s.db.QueryRowContext(ctx, `SELECT username FROM telegram_users WHERE user_id=?`, userID).Scan(&username); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT username FROM telegram_users WHERE user_id=? AND updated_at > ?`,
+		userID, time.Now().Add(-telegramUsernameTTL).Unix()).Scan(&username); err != nil {
 		return ""
 	}
 	return username
@@ -874,6 +878,9 @@ func (s *store) runCleanup(ctx context.Context, ttl, interval time.Duration) {
 }
 
 func (s *store) cleanup(ctx context.Context, ttl time.Duration) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM telegram_users WHERE updated_at <= ?`, time.Now().Add(-telegramUsernameTTL).Unix()); err != nil {
+		return err
+	}
 	if ttl <= 0 {
 		return nil
 	}

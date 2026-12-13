@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"musicbot/src/internal/locale"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -79,7 +82,7 @@ func TestIDCommandResolvesObservedUsername(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	application := newAppWithServices(context.Background(), bot, nil, state, config{})
+	application := newAppWithServices(context.Background(), bot, nil, state, config{AdminIDs: map[int64]bool{7: true}, RateLimit: 2})
 	message := &tgbotapi.Message{
 		Text:     "/id @KNOWN_user",
 		Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Offset: 0, Length: 3}},
@@ -88,6 +91,18 @@ func TestIDCommandResolvesObservedUsername(t *testing.T) {
 	}
 	if !application.handleAdminCommand(message) || !strings.Contains(reply, "4242") || !strings.Contains(reply, "@known_user") {
 		t.Fatalf("unexpected /id reply: %q", reply)
+	}
+	application.handleAdminCommand(lastfmCommand(7, "/id @unknown_user"))
+	if !strings.Contains(reply, "@unknown_user") {
+		t.Fatal(reply)
+	}
+	application.handleAdminCommand(message)
+	if strings.Contains(reply, "4242") || !strings.Contains(reply, "слишком много запросов") {
+		t.Fatalf("lookup not limited: %q", reply)
+	}
+	application.handleAdminCommand(lastfmCommand(7, "/id"))
+	if !strings.Contains(reply, "<code>7</code>") {
+		t.Fatalf("self lookup limited: %q", reply)
 	}
 }
 
@@ -128,5 +143,50 @@ func TestLegacyModerationIsInert(t *testing.T) {
 	var n int
 	if err := s.db.QueryRow(`SELECT count(*) FROM bans`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("legacy table modified: %d %v", n, err)
+	}
+}
+
+func TestUsernameDirectoryAccessAndExpiry(t *testing.T) {
+	a, s, bot := newNoticeTestApp(t)
+	if _, err := s.addAdmin(a.ctx, 15, 10); err != nil {
+		t.Fatal(err)
+	}
+	u := &tgbotapi.User{ID: 4242, UserName: "Known_User"}
+	if err := s.observeTelegramUser(a.ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	cmd := lastfmCommand(15, "/id @known_user")
+	cmd.Chat.ID = 11
+	a.handleAdminCommand(cmd)
+	if got := bot.snapshot(); len(got) != 1 || got[0].text != locale.Text("personal_private_only", "ru") {
+		t.Fatal(got)
+	}
+	cmd.Chat.ID = 15
+	a.handleAdminCommand(cmd)
+	if got := bot.snapshot(); len(got) != 1 || !strings.Contains(got[0].text, "4242") {
+		t.Fatal(got)
+	}
+	if _, err := s.db.Exec(`UPDATE telegram_users SET updated_at=unixepoch()-30*86400 WHERE user_id=4242`); err != nil {
+		t.Fatal(err)
+	}
+	a.handleAdminCommand(cmd)
+	if got := bot.snapshot(); len(got) != 1 || got[0].text != locale.Text("id_lookup_unknown", "ru", "username", "@known_user") {
+		t.Fatal(got)
+	}
+	if got := s.telegramUsername(a.ctx, u.ID); got != "" {
+		t.Fatalf("stale name: %q", got)
+	}
+	if err := s.cleanup(a.ctx, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM telegram_users WHERE user_id=4242`).Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if err := s.observeTelegramUser(a.ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if id, ok, err := s.telegramUserIDByUsername(a.ctx, u.UserName); err != nil || !ok || id != u.ID {
+		t.Fatal(id, ok, err)
 	}
 }

@@ -171,9 +171,15 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 			a.sendText(message.Chat.ID, locale.Text("admin_id_reply", lang, "id", strconv.FormatInt(message.From.ID, 10)), "HTML", nil)
 			return true
 		}
+		if !a.requireAdmin(message, false) {
+			return true
+		}
 		username, valid := normalizeTelegramUsername(fields[0])
 		if len(fields) != 1 || !valid {
 			a.sendText(message.Chat.ID, adminUsage(lang, "/id [@username]"), "HTML", nil)
+			return true
+		}
+		if !a.allowUserRequest(message.Chat.ID, message.From.ID, lang) {
 			return true
 		}
 		if a.store == nil {
@@ -182,7 +188,7 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 		}
 		userID, found, err := a.store.telegramUserIDByUsername(a.ctx, username)
 		if err != nil {
-			log.Printf("Найти Telegram ID @%s: %v", username, err)
+			log.Printf("Ошибка поиска Telegram ID: %v", err)
 			a.sendText(message.Chat.ID, locale.Text("id_lookup_error", lang), "", nil)
 			return true
 		}

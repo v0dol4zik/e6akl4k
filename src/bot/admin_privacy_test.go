@@ -16,7 +16,7 @@ func TestAdminPrivacyCommands(t *testing.T) {
 	}
 	s.audit(a.ctx, 10, "audit-marker", 987654, "")
 	a.cfg.ErrorChatID = -20
-	for _, cmd := range []string{"/admins", "/userinfo 987654", "/adminlog", "/stats", "/status", "/jobs", "/perf", "/msgall preview-marker"} {
+	for _, cmd := range []string{"/id @known_user", "/admins", "/userinfo 987654", "/adminlog", "/stats", "/status", "/jobs", "/perf", "/msgall preview-marker"} {
 		for _, tc := range []struct {
 			id              int64
 			kind, lang, key string
