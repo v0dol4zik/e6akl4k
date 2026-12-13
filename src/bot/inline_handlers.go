@@ -309,6 +309,11 @@ func (a *app) downloadInline(ctx context.Context, userID int64, messageID string
 	case err == nil:
 	case a.showInlineCancellation(err, messageID, candidate, lang):
 		return
+	case errors.Is(err, errDiskFull):
+		a.store.increment(a.ctx, "downloads_failed")
+		a.reportError(errorReport{Stage: "disk", UserID: userID, URL: candidate.URL, Format: "mp3 320", Error: err.Error()})
+		a.editInlineText(messageID, inlineMessageText(locale.Text("disk_busy", lang), candidate))
+		return
 	case errors.As(err, &oversized):
 		// Too long for the limit is not a bot failure: it is counted, not reported.
 		if a.store != nil {

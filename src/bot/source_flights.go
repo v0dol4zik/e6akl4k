@@ -113,14 +113,22 @@ func (d *downloader) cloneResults(original []downloadResult) ([]downloadResult, 
 			}
 			if err != nil {
 				d.clearSessions(results[:i])
+				if diskSpaceError(err) {
+					return nil, errDiskFull
+				}
 				return nil, err
 			}
 			sessions[source] = session
 		}
 		results[i].Session = session
-		path := filepath.Join(d.downloadDir, session, filepath.Base(original[i].FilePath))
+		dir := filepath.Join(d.downloadDir, session)
+		path := filepath.Join(dir, filepath.Base(original[i].FilePath))
+		results[i].disk.track(dir)
 		if err := os.Link(original[i].FilePath, path); err != nil {
 			d.clearSessions(results[:i+1])
+			if diskSpaceError(err) {
+				return nil, errDiskFull
+			}
 			return nil, err
 		}
 		results[i].FilePath = path

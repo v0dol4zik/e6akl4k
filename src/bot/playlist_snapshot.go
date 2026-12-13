@@ -98,11 +98,8 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 		items = append(items, item)
 		positions = append(positions, i)
 	}
-	// downloadPlaylistBatches already reserves disk for this part. Nested
-	// reservations would double count it and can wait on the request itself.
-	downloaded, release, err := a.downloadConcurrentWithReservation(ctx, items, format, quality, queued, false)
-	defer release()
-	if err != nil {
+	downloaded, err := a.downloadConcurrent(ctx, items, format, quality, queued)
+	if err != nil && len(downloaded) == 0 {
 		return nil, err
 	}
 	for i, result := range downloaded {
@@ -117,5 +114,5 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 	for i := range results {
 		results[i].Position, results[i].Total = start+i, last
 	}
-	return results, nil
+	return results, err
 }

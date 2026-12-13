@@ -241,9 +241,9 @@ func TestTracklistCacheSkipsFullDownloadGate(t *testing.T) {
 	if err != nil || len(results) != 2 || results[0].Cached == nil || results[1].Cached == nil {
 		t.Fatalf("results=%+v err=%v", results, err)
 	}
-	report := h.app.sendResultsIndividuallyWithSummary(10, results, "mp3", "en", false, &statusReporter{ctx: ctx})
-	if report.Delivered != 2 || report.Failed != 0 {
-		t.Fatalf("report=%+v", report)
+	report, err := h.app.sendResultsIndividuallyWithSummary(10, results, "mp3", "en", false, &statusReporter{ctx: ctx})
+	if err != nil || report.Delivered != 2 || report.Failed != 0 {
+		t.Fatalf("report=%+v err=%v", report, err)
 	}
 	if files, _ := os.ReadDir(h.app.downloader.downloadDir); len(files) != 0 {
 		t.Fatalf("cache created files: %v", files)
@@ -289,9 +289,9 @@ func TestMixedCachedDeliveryPreservesRepeatedFilesAndSharedSessions(t *testing.T
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"date":1,"chat":{"id":10,"type":"private"},"audio":{"file_id":"sent","duration":1}}}`)
 	})}
-	report := h.app.sendResultsIndividuallyWithSummary(10, results, "mp3", "en", false)
-	if report.Delivered != 4 || report.Failed != 0 || strings.Join(sent, ",") != "one,already-cached,two,one" {
-		t.Fatalf("report=%+v sent=%v", report, sent)
+	report, err := h.app.sendResultsIndividuallyWithSummary(10, results, "mp3", "en", false)
+	if err != nil || report.Delivered != 4 || report.Failed != 0 || strings.Join(sent, ",") != "one,already-cached,two,one" {
+		t.Fatalf("report=%+v sent=%v err=%v", report, sent, err)
 	}
 	if files, _ := os.ReadDir(h.app.downloader.downloadDir); len(files) != 0 {
 		t.Fatalf("files left: %v", files)
@@ -347,7 +347,7 @@ func TestZIPRepeatedSourceSurvivesAcrossArchiveParts(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"date":1,"chat":{"id":10,"type":"private"}}}`)
 	})}
-	report, err := h.app.sendZIPArchives(10, []downloadResult{result, result, result}, "mp3", "en", nil)
+	report, err := h.app.sendZIPArchives(t.Context(), 10, []downloadResult{result, result, result}, "mp3", "en", nil)
 	if err != nil || report.Delivered != 3 || report.Failed != 0 || sent != 3 {
 		t.Fatalf("report=%+v sent=%d err=%v", report, sent, err)
 	}

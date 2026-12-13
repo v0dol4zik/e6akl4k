@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -73,7 +72,7 @@ func (a *app) coverFor(ctx context.Context, rawURL string) (coverImage, error) {
 			log.Printf("Не удалось загрузить обложку из API: %v", coverErr)
 		}
 	}
-	return a.downloader.fetchCover(ctx, rawURL)
+	return a.downloader.fetchCover(withDiskBudget(ctx, a.disk), rawURL)
 }
 
 // coverCandidates lists artwork URLs best first: the largest rendition the CDN serves, then
@@ -107,16 +106,36 @@ func (a *app) sendCover(chatID int64, cover coverImage, lang string) error {
 
 // fetchCover writes the thumbnails of a link (and of its playlist, limited to the first entry)
 // into a session directory without downloading media, then picks the best one.
-func (d *downloader) fetchCover(ctx context.Context, rawURL string) (coverImage, error) {
+func (d *downloader) fetchCover(ctx context.Context, rawURL string) (cover coverImage, returnErr error) {
 	session, err := randomID()
 	if err != nil {
 		return coverImage{}, err
 	}
 	dir := filepath.Join(d.downloadDir, session)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		if diskSpaceError(err) {
+			return coverImage{}, errDiskFull
+		}
 		return coverImage{}, err
 	}
-	defer d.clearSession(session)
+	ctx, finish, err := monitorDiskWrite(ctx, dir, 2*maxCoverBytes)
+	lease := diskScopeFrom(ctx).lease
+	defer func() {
+		if finish != nil {
+			if checkpointDiskWrite(ctx) != nil || diskSpaceError(returnErr) {
+				cover, returnErr = coverImage{}, errDiskFull
+			}
+			resumeDiskWrite(ctx)
+		}
+		d.clearSession(session)
+		if finish != nil {
+			_ = finish()
+		}
+		lease.reconcile()
+	}()
+	if err != nil {
+		return coverImage{}, err
+	}
 	args := append(d.commonArgs(),
 		"--dump-single-json", "--no-simulate", "--skip-download",
 		"--ignore-no-formats-error", "--ignore-errors",
@@ -266,9 +285,15 @@ func (d *downloader) convertImage(ctx context.Context, input, output, filter str
 		args = append(args, "-q:v", "2")
 	}
 	args = append(args, "-update", "1", output)
-	combined, err := exec.CommandContext(ctx, d.ffmpegBin, args...).CombinedOutput()
+	cmd := mediaCommand(ctx, d.ffmpegBin, args...)
+	combined := &limitedBuffer{limit: 64 << 10}
+	cmd.Stdout, cmd.Stderr = combined, combined
+	err := runMediaCommand(ctx, cmd)
+	if diskErr := diskCommandError(ctx, err, combined.String()); diskErr != nil {
+		return diskErr
+	}
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, shortenRunes(strings.TrimSpace(string(combined)), 300))
+		return fmt.Errorf("%w: %s", err, shortenRunes(strings.TrimSpace(combined.String()), 300))
 	}
 	return nil
 }

@@ -654,6 +654,17 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 		return true
 	}
+	showDiskShortage := func(report deliveryReport) {
+		historyError = errDiskFull.Error()
+		a.reportError(errorReport{Stage: "disk", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: historyError})
+		if report.Delivered > 0 {
+			a.sendText(chatID, locale.Text("disk_busy_partial", lang, "sent", strconv.Itoa(report.Delivered)), "", nil)
+		} else {
+			reporter.close()
+			a.restoreURL(urlKey, pending)
+			showStatus(locale.Text("disk_busy", lang), "", formatKeyboard(urlKey, lang))
+		}
+	}
 	if len(pending.Batch) > 0 {
 		report, batchErr := a.downloadBatch(downloadCtx, chatID, pending, format, quality, lang, status, reporter)
 		if !finishDelivery(report, batchErr) {
@@ -663,6 +674,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			if errors.Is(batchErr, queue.ErrFull) {
 				a.restoreURL(urlKey, pending)
 				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
+			} else if errors.Is(batchErr, errDiskFull) {
+				showDiskShortage(report)
 			} else {
 				a.handleQueueError(chatID, lang, batchErr, errorReport{Stage: "batch", UserID: userID, Format: format + " " + quality})
 			}
@@ -685,6 +698,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				historyStatus = "too_large"
 			case errors.Is(cacheErr, context.Canceled):
 				markCancelled(0)
+			case errors.Is(cacheErr, errDiskFull):
+				showDiskShortage(deliveryReport{})
 			case errors.Is(cacheErr, queue.ErrFull):
 				historyStatus, historyError = "queue_full", cacheErr.Error()
 				reporter.close()
@@ -736,13 +751,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				return
 			}
 			if errors.Is(batchErr, errDiskFull) {
-				a.reportError(errorReport{Stage: "disk", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: batchErr.Error()})
-				if report.Delivered+report.Failed > 0 {
-					a.sendText(chatID, locale.Text("disk_busy_partial", lang, "sent", strconv.Itoa(report.Delivered)), "", nil)
-				} else {
-					a.restoreURL(urlKey, pending)
-					showStatus(locale.Text("disk_busy", lang), "", formatKeyboard(urlKey, lang))
-				}
+				showDiskShortage(report)
 				return
 			}
 			a.checkDownloadCookieFailure(batchErr.Error(), sourceHost(url))
@@ -780,15 +789,21 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}
 	var results []downloadResult
-	if len(earlyOversized) > 0 {
+	// Short selections can also have cache hits, even when every estimate fits.
+	cacheableSnapshot := pending.Preview.IsPlaylist && pending.Delivery != "zip" && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
+	if len(earlyOversized) > 0 || cacheableSnapshot {
 		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter)
 	} else {
 		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
 	}
-	if err != nil {
+	if err != nil && (!errors.Is(err, errDiskFull) || len(results) == 0) {
 		historyError = err.Error()
 		if errors.Is(err, context.Canceled) {
 			markCancelled(0)
+			return
+		}
+		if errors.Is(err, errDiskFull) {
+			showDiskShortage(deliveryReport{})
 			return
 		}
 		if errors.Is(err, queue.ErrFull) {
@@ -855,12 +870,17 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			return
 		}
 		defer releaseArchive()
-		report, deliveryErr = a.sendZIPArchives(chatID, results, format, lang, nil, reporter)
+		report, deliveryErr = a.sendZIPArchives(downloadCtx, chatID, results, format, lang, nil, reporter)
 	} else {
 		reporter.stage(locale.Text("stage_prepare", lang))
-		report = a.sendResultsIndividually(chatID, results, format, lang, reporter)
+		report, deliveryErr = a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, err == nil, reporter)
 	}
+	deliveryErr = firstError(deliveryErr, err)
 	if finishDelivery(report, deliveryErr) {
+		if errors.Is(deliveryErr, errDiskFull) {
+			showDiskShortage(report)
+			return
+		}
 		a.offerLighterFormats(chatID, userID, report.TooLarge, format, quality, pending.Delivery, lang, singleRequest(pending))
 	}
 }
@@ -875,8 +895,10 @@ func singleRequest(pending pendingURL) *pendingURL {
 }
 
 func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, status *tgbotapi.Message, reporter *statusReporter) (deliveryReport, error) {
-	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(_ playlistPart, results []downloadResult) (deliveryReport, error) {
-		return a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter), nil
+	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(ctx context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
+		// The files are now read-only. A stale file_id can reserve its own retry.
+		diskScopeFrom(ctx).lease.release()
+		return a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter)
 	})
 	if err != nil {
 		return report, err
@@ -888,9 +910,9 @@ func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, 
 // downloadAndSendPlaylistZIPs delivers a long playlist selection as archives batch by batch, so
 // its files never pile up on disk; each batch waits for an archive slot of its own.
 func (a *app) downloadAndSendPlaylistZIPs(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, reporter *statusReporter) (deliveryReport, error) {
-	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistZIPBatchSize(format, quality), func(batch playlistPart, results []downloadResult) (deliveryReport, error) {
+	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistZIPBatchSize(format, quality), func(ctx context.Context, batch playlistPart, results []downloadResult) (deliveryReport, error) {
 		if allFailed(results) {
-			return a.sendZIPArchives(chatID, results, format, lang, &batch, reporter)
+			return a.sendZIPArchives(ctx, chatID, results, format, lang, &batch, reporter)
 		}
 		_, releaseArchive, err := a.archives.AcquireNotify(ctx, func(position int) {
 			reporter.stage(locale.Text("archive_queued", lang, "position", strconv.Itoa(position)))
@@ -901,7 +923,7 @@ func (a *app) downloadAndSendPlaylistZIPs(ctx context.Context, chatID int64, pen
 		}
 		defer releaseArchive()
 		reporter.stage(locale.Text("zip_batch", lang, "start", strconv.Itoa(batch.start), "end", strconv.Itoa(batch.end), "total", strconv.Itoa(batch.last)))
-		return a.sendZIPArchives(chatID, results, format, lang, &batch, reporter)
+		return a.sendZIPArchives(ctx, chatID, results, format, lang, &batch, reporter)
 	})
 	if err != nil {
 		return report, err
@@ -912,9 +934,9 @@ func (a *app) downloadAndSendPlaylistZIPs(ctx context.Context, chatID int64, pen
 
 // downloadPlaylistBatches downloads the selected tracks of a playlist in batches of size tracks
 // and hands each batch to deliver while the next one downloads, so at most two batches are on
-// disk at once. Every batch first reserves its estimated disk space, then waits for a download
-// slot of its own; the space is released once the batch is delivered and removed.
-func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, format, quality, lang string, reporter *statusReporter, size int, deliver func(playlistPart, []downloadResult) (deliveryReport, error)) (deliveryReport, error) {
+// disk at once. Legacy ranges wait for part space before taking one download
+// slot. Track-wise parts admit actual writers only, after cache/flight lookup.
+func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, format, quality, lang string, reporter *statusReporter, size int, deliver func(context.Context, playlistPart, []downloadResult) (deliveryReport, error)) (deliveryReport, error) {
 	start, end := pending.RangeStart, pending.RangeEnd
 	if start <= 0 {
 		start = 1
@@ -926,7 +948,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 		tracks  playlistPart
 		results []downloadResult
 		err     error
-		release func()
+		lease   *diskLease
 	}
 	pipelineCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -939,27 +961,32 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 		for batchStart := start; batchStart <= end; batchStart += size {
 			batchEnd := min(batchStart+size-1, end)
 			part := playlistPart{start: batchStart, end: batchEnd, last: end}
-			release, err := a.disk.acquire(pipelineCtx, diskBatchFactor*a.downloader.playlistReservation(pending.Preview, batchStart, batchEnd, format, quality), func() {
-				reporter.stage(locale.Text("disk_wait", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
-			})
+			var lease *diskLease
+			var err error
+			trackwise := searchedTracklist(pending.Preview) || hasPlaylistSnapshot(pending.Preview, batchStart, batchEnd)
+			if !trackwise {
+				lease, err = a.disk.acquire(pipelineCtx, diskBatchFactor*estimateSelectionBytes(pending.Preview, batchStart, batchEnd, format, quality), func() {
+					reporter.stage(locale.Text("disk_wait", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
+				})
+			}
 			if err != nil {
 				select {
-				case batches <- playlistBatch{tracks: part, err: err, release: func() {}}:
+				case batches <- playlistBatch{tracks: part, err: err}:
 				case <-pipelineCtx.Done():
 				}
 				return
 			}
 			reporter.stage(locale.Text("download_batch", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
-			results, err := a.downloadPlaylistRange(pipelineCtx, pending, format, quality, lang, batchStart, batchEnd, reporter)
-			batch := playlistBatch{tracks: part, results: results, err: err, release: release}
+			results, err := a.downloadPlaylistRange(lease.bind(pipelineCtx), pending, format, quality, lang, batchStart, batchEnd, reporter)
+			batch := playlistBatch{tracks: part, results: results, err: err, lease: lease}
 			select {
 			case batches <- batch:
 			case <-pipelineCtx.Done():
 				a.downloader.clearSessions(results)
-				release()
+				lease.release()
 				return
 			}
-			if err != nil {
+			if err != nil && (!trackwise || !errors.Is(err, errDiskFull) || len(results) == 0) {
 				return
 			}
 		}
@@ -969,26 +996,33 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 		<-producerDone
 	}()
 	report := deliveryReport{}
+	var diskErr error
 	for batch := range batches {
-		if batch.err != nil {
-			batch.release()
+		if batch.err != nil && (!errors.Is(batch.err, errDiskFull) || len(batch.results) == 0) {
+			a.downloader.clearSessions(batch.results)
+			batch.lease.release()
 			return report, batch.err
 		}
-		delivered, err := deliver(batch.tracks, batch.results)
-		batch.release()
+		delivered, err := deliver(batch.lease.bind(pipelineCtx), batch.tracks, batch.results)
+		batch.lease.release()
 		report.add(delivered)
-		if err != nil {
+		// A refused file_id fallback is local to one track. Unlike a ZIP
+		// failure it does not prevent delivery of the next prepared part.
+		if err != nil && (pending.Delivery == "zip" || !errors.Is(err, errDiskFull)) {
 			return report, err
+		}
+		if err != nil || batch.err != nil {
+			diskErr = errDiskFull
 		}
 		if batch.tracks.end == end && !delivered.Interrupted {
 			// The final part reached a result; a late cancel cannot undo it.
-			return report, nil
+			return report, diskErr
 		}
 		if err := pipelineCtx.Err(); err != nil {
 			return report, err
 		}
 	}
-	return report, pipelineCtx.Err()
+	return report, firstError(pipelineCtx.Err(), diskErr)
 }
 
 func (a *app) sendPlaylistSummary(chatID int64, report deliveryReport, lang string) {
@@ -1240,7 +1274,7 @@ func (a *app) downloadRangeInSlot(ctx context.Context, url, format, quality stri
 		return nil, err
 	}
 	defer release()
-	return a.downloader.downloadRangeWithPreview(ctx, url, format, quality, start, end, preview, progress)
+	return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), url, format, quality, start, end, preview, progress)
 }
 
 func (a *app) cancelActiveDownload(callback *tgbotapi.CallbackQuery) bool {
@@ -1289,11 +1323,11 @@ func (a *app) handlePendingCancel(callback *tgbotapi.CallbackQuery) {
 	a.safeEdit(callback, locale.Text("cancelled", lang), "", nil)
 }
 
-func (a *app) sendResultsIndividually(chatID int64, results []downloadResult, format, lang string, reporters ...*statusReporter) deliveryReport {
+func (a *app) sendResultsIndividually(chatID int64, results []downloadResult, format, lang string, reporters ...*statusReporter) (deliveryReport, error) {
 	return a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, true, reporters...)
 }
 
-func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloadResult, format, lang string, showSummary bool, reporters ...*statusReporter) deliveryReport {
+func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloadResult, format, lang string, showSummary bool, reporters ...*statusReporter) (deliveryReport, error) {
 	for _, result := range results {
 		if result.Cached != nil {
 			return a.sendCachedResults(chatID, results, format, lang, showSummary, reporters...)
@@ -1318,9 +1352,12 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 	for i, result := range results {
 		if ctx.Err() != nil {
 			report.Interrupted = true
-			return report
+			return report, nil
 		}
 		idx, total := strconv.Itoa(i+1), strconv.Itoa(len(results))
+		if result.diskFull {
+			continue
+		}
 		if result.TooLarge {
 			report.TooLarge = append(report.TooLarge, result)
 			continue
@@ -1370,7 +1407,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		if showSummary && !report.Interrupted {
 			a.sendPlaylistSummary(chatID, report, lang)
 		}
-		return report
+		return report, nil
 	}
 	sizes := make([]int64, len(items))
 	for i, item := range items {
@@ -1463,7 +1500,7 @@ groups:
 	if showSummary && !report.Interrupted {
 		a.sendPlaylistSummary(chatID, report, lang)
 	}
-	return report
+	return report, nil
 }
 
 func (a *app) cacheDeliveredAudio(result downloadResult, format string, size int64, delivered tgbotapi.Message) {
@@ -1492,13 +1529,13 @@ var errDeliveryReported = errors.New("delivery stopped")
 
 // sendZIPArchives packs the downloaded results into archives under the upload limit and sends
 // them. The archives of a playlist part are named after its tracks, and the progress and summary
-// messages are then left to the caller; an error means the user got a ZIP error message.
-func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, lang string, part *playlistPart, reporters ...*statusReporter) (deliveryReport, error) {
+// messages are then left to the caller. Disk stops are also reported by the caller.
+func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downloadResult, format, lang string, part *playlistPart, reporters ...*statusReporter) (deliveryReport, error) {
 	var reporter *statusReporter
 	if len(reporters) > 0 {
 		reporter = reporters[0]
 	}
-	ctx := reporterContext(reporter)
+	ctx = withDiskBudget(ctx, a.disk)
 	defer a.downloader.clearSessions(results)
 	if err := ctx.Err(); err != nil {
 		return deliveryReport{}, err
@@ -1508,8 +1545,11 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 	defer func() { a.reportDeliveryFailures("zip", chatID, format, failures) }()
 	valid := make([]downloadResult, 0, len(results))
 	var tooLarge []downloadResult
+	var diskStopped bool
 	for i, result := range results {
 		switch {
+		case result.diskFull:
+			diskStopped = true
 		case result.TooLarge:
 			tooLarge = append(tooLarge, result)
 		case result.Error != "":
@@ -1525,7 +1565,7 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 		}
 	}
 	if len(valid) == 0 {
-		if len(tooLarge) == 0 && part == nil {
+		if len(tooLarge) == 0 && !diskStopped && part == nil {
 			a.sendText(chatID, locale.Text("no_files_for_zip", lang), "", nil)
 		}
 		return deliveryReport{Failed: len(results), TooLarge: tooLarge}, nil
@@ -1543,6 +1583,9 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 			continue
 		}
 		copies, err := a.downloader.cloneResults([]downloadResult{result})
+		if errors.Is(err, errDiskFull) {
+			return deliveryReport{Failed: len(results), TooLarge: tooLarge}, err
+		}
 		if err != nil {
 			a.reportError(errorReport{Stage: "zip", ChatID: chatID, Format: format, Error: err.Error()})
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
@@ -1567,20 +1610,47 @@ func (a *app) sendZIPArchives(chatID int64, results []downloadResult, format, la
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
 		}
-		zipPath := filepath.Join(filepath.Dir(valid[0].FilePath), zipName(part, index, len(chunks), zipID))
-		// The tracks are removed as they are packed, so their sizes are kept for the notice about
-		// an archive part over the limit.
+		// Do not write into a source session that might belong to a different flight.
+		zipDir := filepath.Join(a.downloader.downloadDir, zipID)
+		zipPath := filepath.Join(zipDir, zipName(part, index, len(chunks), zipID))
+		var largest int64
 		for i := range chunk {
 			chunk[i].Size = regularFileSize(chunk[i].FilePath)
+			largest = max(largest, chunk[i].Size)
 		}
-		if err := createZIPContext(ctx, zipPath, chunk, true); err != nil {
-			_ = os.Remove(zipPath)
+		err = os.Mkdir(zipDir, 0o700)
+		if err == nil {
+			work, finish, admitErr := monitorDiskWrite(ctx, zipDir, largest+4096)
+			err = admitErr
+			lease := diskScopeFrom(work).lease
+			defer func() {
+				a.downloader.clearSession(zipID)
+				lease.reconcile()
+			}()
+			if err == nil {
+				err = createZIPContext(work, zipPath, chunk, true)
+				err = firstError(checkpointDiskWrite(work), err)
+				if err != nil {
+					resumeDiskWrite(work)
+					a.downloader.clearSession(zipID)
+				}
+				_ = finish()
+			}
+		}
+		if err != nil {
 			if ctx.Err() != nil {
 				return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, ctx.Err()
+			}
+			if errors.Is(err, errDiskFull) || diskSpaceError(err) {
+				return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, errDiskFull
 			}
 			a.reportError(errorReport{Stage: "zip", ChatID: chatID, Format: format, Error: err.Error()})
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
+		}
+		if index == len(chunks)-1 {
+			// The final archive is read-only from here, but still occupies space.
+			diskScopeFrom(ctx).lease.release()
 		}
 		info, err := os.Stat(zipPath)
 		if err != nil {

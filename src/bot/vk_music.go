@@ -336,10 +336,16 @@ func (d *downloader) encodeVKMP3(ctx context.Context, path, quality string) (str
 	if quality == "128" {
 		rates = "16000|22050|24000|" + rates
 	}
-	cmd := exec.CommandContext(ctx, bin, "-nostdin", "-loglevel", "error", "-n", "-i", path,
+	cmd := mediaCommand(ctx, bin, "-nostdin", "-loglevel", "error", "-n", "-i", path,
 		"-map", "0:a:0", "-map", "0:v?", "-map_metadata", "0", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", quality+"k",
 		"-af", "aformat=sample_rates="+rates, out)
-	if err := cmd.Run(); err != nil {
+	stderr := &limitedBuffer{limit: 64 << 10}
+	cmd.Stderr = stderr
+	err := runMediaCommand(ctx, cmd)
+	if diskErr := diskCommandError(ctx, err, stderr.String()); diskErr != nil {
+		return "", diskErr
+	}
+	if err != nil {
 		_ = os.Remove(out)
 		return "", fmt.Errorf("не удалось перекодировать VK в MP3 %s: %w", quality, err)
 	}

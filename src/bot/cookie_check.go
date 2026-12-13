@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,23 +84,21 @@ func (a *app) executeCookieCheck(ctx context.Context) cookieCheckResult {
 		return result
 	}
 	defer release()
-	if a.disk != nil {
-		releaseDisk, err := a.disk.acquire(ctx, 2*cookieCheckMaxBytes, nil)
-		if err != nil {
-			result.Detail = "disk capacity unavailable; check inconclusive"
-			return result
-		}
-		defer releaseDisk()
+	lease, err := a.disk.acquire(ctx, 2*cookieCheckMaxBytes, nil)
+	if err != nil {
+		result.Detail = "disk capacity unavailable; check inconclusive"
+		return result
 	}
-	result = a.cookieLoginCheck(ctx)
+	defer lease.release()
+	result = a.cookieLoginCheck(lease.bind(ctx))
 	return result
 }
 
 // checkCookieLogin requires a private Watch Later response and a complete, uncached audio
 // download with the same cookies and configured signed-in client/PO provider. runOnce deliberately
 // bypasses all anonymous retries. Neither playlist contents nor signed media URLs are persisted.
-func (d *downloader) checkCookieLogin(ctx context.Context) cookieCheckResult {
-	result := cookieCheckResult{Version: cookieCheckVersion}
+func (d *downloader) checkCookieLogin(ctx context.Context) (result cookieCheckResult) {
+	result.Version = cookieCheckVersion
 	snapshot, err := d.readCookieSnapshot()
 	if err != nil {
 		result.Detail = "cookies file cannot be read"
@@ -130,7 +129,31 @@ func (d *downloader) checkCookieLogin(ctx context.Context) cookieCheckResult {
 		result.Login, result.Detail = cookieLoginUnknown, "cannot create an audio check directory"
 		return result
 	}
-	defer os.RemoveAll(work)
+	ctx, finish, err := monitorDiskWrite(ctx, work, 2*cookieCheckMaxBytes)
+	lease := diskScopeFrom(ctx).lease
+	defer func() {
+		if finish != nil {
+			if checkpointDiskWrite(ctx) != nil {
+				result.Login, result.Detail = cookieLoginUnknown, "disk capacity unavailable; check inconclusive"
+			}
+			resumeDiskWrite(ctx)
+		}
+		if err := os.RemoveAll(work); err != nil {
+			log.Printf("clean up cookie check: %v", err)
+		}
+		if finish != nil {
+			_ = finish()
+		}
+		lease.reconcile()
+	}()
+	if err != nil {
+		if errors.Is(err, errDiskFull) {
+			result.Login, result.Detail = cookieLoginUnknown, "disk capacity unavailable; check inconclusive"
+		} else {
+			result.Login, result.Detail = classifyCookieMedia("", err)
+		}
+		return result
+	}
 	mediaArgs := append(append([]string(nil), args...),
 		"--no-playlist", "--no-simulate", "--format", "bestaudio", "--max-filesize", "8M",
 		"--output", filepath.Join(work, "audio.%(ext)s"),

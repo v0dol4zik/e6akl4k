@@ -78,8 +78,8 @@ The zero request delay and four concurrent fragments favor download latency. Inc
 | `SHUTDOWN_TIMEOUT` | `30s` | Graceful shutdown deadline. |
 | `HTTP_ADDR` | `127.0.0.1:8080` | Health and metrics listen address. Docker overrides it to `0.0.0.0:8080`. |
 | `LOG_FORMAT` | text | Set to `json` for structured logs. |
-| `DISK_WARNING_BYTES` | `536870912` | Free-space threshold that triggers an administrator warning and the reserve every playlist batch keeps: a batch starts only while the free space, less the batches still downloading, stays above it after the batch's estimated size, and otherwise waits up to 15 minutes. `/healthz` fails below a quarter of it. |
-| `DISK_CHECK_INTERVAL` | `10m` | Disk monitoring interval. |
+| `DISK_WARNING_BYTES` | `536870912` | Administrator warning threshold and target free-space floor for the [shared download budget](#download-disk-space). `/healthz` fails below a quarter of it. |
+| `DISK_CHECK_INTERVAL` | `10m` | Administrator disk warning interval, separate from the download budget's sampling. |
 | `STATUS_MESSAGE` | `true` | Keep a pinned status message in the error chat and announce failures and recoveries there. See [Status message](#status-message). |
 | `COOKIE_CHECK_INTERVAL` | `3h` | How often to verify authentication and a full audio download with the configured cookies, signed-in player clients and PO provider. Runs independently of `STATUS_MESSAGE`. `0` disables scheduled checks, not manual or failure-triggered checks. In that case, successful results stay fresh for three hours. |
 | `ERROR_DIGEST_INTERVAL` | `24h` | Window of the silent digest of expected errors. `0` disables the digest. |
@@ -128,6 +128,47 @@ The message also shows real and expected errors of the last 24 hours, the last r
 The bot needs to post, edit, and pin messages in the error chat. In a channel that means the "post messages", "edit messages of others", and pin rights; if pinning fails, administrators get one private message about it.
 
 Cookie checks share one gate across the schedule, failure detector and administrator check button. They use download capacity and a disk reservation, with a two-minute deadline and an 8 MiB audio limit; temporary cookies and audio are deleted. The check parses an authenticated private Watch Later response and downloads a fixed public test track without cache or anonymous retries. Playlist contents and signed media URLs are never logged or persisted. Results are stored atomically with a file SHA-256 and checker version: replacing cookies invalidates the result, and a new check starts within a minute when scheduling is enabled. Legacy login-only successes are rechecked on startup. A passing test confirms that track at that time; it does not guarantee that every YouTube video is accessible.
+
+## Download disk space
+
+Local media jobs share space on `DOWNLOAD_DIR`, including single tracks,
+playlists, fragments, conversion files and ZIP output. The bot reserves an
+estimated allowance before writing; an unknown duration starts with the
+estimate for a four-minute track. Legacy playlist parts can wait up to 15
+minutes for space before taking a worker. Track-wise batches and playlists
+look up cached Telegram file IDs first. Only the source flight that actually
+writes needs a grant, even if several requests share it. A stale ID needs a
+new grant before a fallback download; an ambiguous send failure does not
+trigger a fallback. ZIPs still need local files.
+
+Admission, growth and release use one lock. The bot subtracts outstanding
+write commitments from filesystem free space. A live directory walk can
+show pressure but cannot reduce a commitment. Credit is calculated afresh
+only at a checkpoint: the writing process group has exited or the sole
+in-process writer is synchronously paused, and the workspace cannot change
+until credit is invalidated under the lock. Before another write, rewrite or
+removal, the scope is marked mutable again. A slow subprocess can therefore
+temporarily cause a safe request to wait or be refused. Read-only files need
+no write allowance. The filesystem still charges them until reclaimed,
+including hard links, open but unlinked files, and failed cleanup leftovers.
+
+One sampler checks free space and tracked workspace metadata every 500 ms
+while writers are active, with extra checks at write boundaries. It does not
+read file contents or scan the download volume. The bot tries to grow an
+underestimated writer's own grant first. When that cannot be done safely,
+it stops that writer and its process group, not other recipients or jobs.
+If space falls below the floor, it blocks new writes and may stop further
+active writers. Work ready for read-only delivery can continue, and a disk
+stop does not undo a confirmed delivery or count as user cancellation.
+
+This is best-effort protection, not a filesystem-enforced quota. A subprocess
+can write past its allowance between checks. Free-space errors block new
+writes; the floor is not an absolute guarantee.
+Unrelated processes and the separate local Telegram Bot API server's files are
+outside the bot's accounting. Small extractor and cookie setup files are not
+tracked by workspace; if they share the filesystem, they still reduce its
+reported free space. Bounded voice recognition scratch files use the system
+temporary directory, not this download budget.
 
 ## Files over 50 MB
 

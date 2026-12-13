@@ -27,7 +27,7 @@ func yandexProxyString(proxy *url.URL) string {
 }
 
 func yandexShouldSwitch(ctx context.Context, stderr string, err error) bool {
-	if ctx.Err() != nil || err == nil {
+	if ctx.Err() != nil || err == nil || errors.Is(err, errDiskFull) || diskSpaceError(err) {
 		return false
 	}
 	return errors.Is(err, errYandexSlowTransfer) || errors.Is(err, context.DeadlineExceeded) ||
@@ -105,6 +105,9 @@ func (d *downloader) runYandexSingleDownload(ctx context.Context, started time.T
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		if errors.Is(err, errDiskFull) || diskSpaceError(err) {
+			return "", errDiskFull
 		}
 		if hasAlternate && yandexShouldSwitch(ctx, stderr, err) {
 			return fallback()

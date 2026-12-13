@@ -4,39 +4,79 @@ import (
 	"context"
 	"errors"
 	"log"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 )
 
 const (
-	// diskWaitTimeout bounds how long a playlist batch waits for free disk space.
 	diskWaitTimeout = 15 * time.Minute
-	// diskBatchFactor covers the peak disk use of a batch against its audio: the downloaded
-	// tracks, then the archive they are packed into or the copy the local Bot API server keeps
-	// while it uploads a file.
-	diskBatchFactor = 2
+	// shortcut: samples cannot prevent transient overshoot; use a filesystem quota if a hard limit is needed.
+	diskSampleInterval = 500 * time.Millisecond
+	diskBatchFactor    = 2 // Source and converted audio or archive can coexist.
 )
 
-// errDiskFull stops a playlist download whose next batch found no free disk space in time.
 var errDiskFull = errors.New("not enough free disk space")
 
-// diskBudget holds back playlist batches while the disk shared by the downloads has less free
-// space than their estimated size plus a reserve: a batch waits for earlier ones to be sent and
-// removed instead of filling the disk of the whole host. Space reserved by running batches
-// counts as used, since their files are still being written.
 type diskBudget struct {
-	mu       sync.Mutex
-	reserved int64
-	floor    int64
-	free     func() (int64, error)
-	poll     time.Duration
-	timeout  time.Duration
+	mu         sync.Mutex
+	leases     map[*diskLease]struct{}
+	active     int
+	monitoring bool
+	floor      int64
+	free       func() (int64, error)
+	poll       time.Duration
+	timeout    time.Duration
+}
+
+// A lease holds an unassigned allowance or one writer's grant. After it
+// closes, its paths may still have blocks charged by Statfs, but no promise.
+type diskLease struct {
+	budget *diskBudget
+	limit  int64
+	dirs   map[string]struct{}
+	writer *diskWriter
+	closed bool
+}
+
+type diskWriter struct {
+	cancel context.CancelCauseFunc
+	idle   bool
+	failed bool
+	used   int64 // pressure only, never allocation credit
+}
+
+type diskScopeKey struct{}
+type diskScope struct {
+	budget *diskBudget
+	lease  *diskLease
+	dir    string
+}
+
+func diskScopeFrom(ctx context.Context) diskScope {
+	scope, _ := ctx.Value(diskScopeKey{}).(diskScope)
+	return scope
+}
+
+func withDiskBudget(ctx context.Context, b *diskBudget) context.Context {
+	if diskScopeFrom(ctx).budget == b {
+		return ctx
+	}
+	return context.WithValue(ctx, diskScopeKey{}, diskScope{budget: b})
+}
+
+func (l *diskLease) bind(ctx context.Context) context.Context {
+	if l == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, diskScopeKey{}, diskScope{budget: l.budget, lease: l})
 }
 
 func newDiskBudget(free func() (int64, error), floor int64) *diskBudget {
-	return &diskBudget{free: free, floor: floor, poll: 5 * time.Second, timeout: diskWaitTimeout}
+	return &diskBudget{leases: make(map[*diskLease]struct{}), free: free, floor: floor, poll: 5 * time.Second, timeout: diskWaitTimeout}
 }
 
 func diskFree(path string) (int64, error) {
@@ -47,42 +87,39 @@ func diskFree(path string) (int64, error) {
 	return int64(stat.Bavail * uint64(stat.Bsize)), nil
 }
 
-// acquire reserves bytes of disk space, waiting until the free space less every reservation still
-// leaves the floor. waiting is called once if the batch has to wait. A disk that cannot be read
-// does not block downloads. The returned release is safe to call more than once.
-func (b *diskBudget) acquire(ctx context.Context, bytes int64, waiting func()) (func(), error) {
+func (b *diskBudget) acquire(ctx context.Context, bytes int64, waiting func()) (*diskLease, error) {
+	return b.reserve(ctx, bytes, true, waiting)
+}
+
+func (b *diskBudget) reserve(ctx context.Context, bytes int64, wait bool, waiting func()) (*diskLease, error) {
 	if b == nil || bytes <= 0 {
-		return func() {}, nil
+		return nil, nil
 	}
 	deadline := time.Now().Add(b.timeout)
-	notified := false
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		b.mu.Lock()
-		free, err := b.free()
-		if err != nil || free-b.reserved-bytes >= b.floor {
-			b.reserved += bytes
+		room, err := b.sampleLocked(nil)
+		if err == nil && room >= bytes && ctx.Err() == nil {
+			lease := &diskLease{budget: b, limit: bytes, dirs: make(map[string]struct{})}
+			b.leases[lease] = struct{}{}
 			b.mu.Unlock()
-			if err != nil {
-				log.Printf("disk space check: %v", err)
-			}
-			var once sync.Once
-			return func() {
-				once.Do(func() {
-					b.mu.Lock()
-					b.reserved -= bytes
-					b.mu.Unlock()
-				})
-			}, nil
+			return lease, nil
 		}
 		b.mu.Unlock()
-		if !time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err != nil || !wait || !time.Now().Before(deadline) {
 			return nil, errDiskFull
 		}
-		if !notified && waiting != nil {
-			notified = true
+		if waiting != nil {
 			waiting()
+			waiting = nil
 		}
-		timer := time.NewTimer(b.poll)
+		timer := time.NewTimer(min(b.poll, time.Until(deadline)))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -92,42 +129,316 @@ func (b *diskBudget) acquire(ctx context.Context, bytes int64, waiting func()) (
 	}
 }
 
+func (l *diskLease) release() {
+	if l == nil {
+		return
+	}
+	l.budget.mu.Lock()
+	defer l.budget.mu.Unlock()
+	l.closed = true
+	l.reapLocked()
+}
+
+func (l *diskLease) reconcile() {
+	if l != nil {
+		l.budget.mu.Lock()
+		l.reapLocked()
+		l.budget.mu.Unlock()
+	}
+}
+
+func (l *diskLease) reapLocked() {
+	for dir := range l.dirs {
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			delete(l.dirs, dir)
+		}
+	}
+	if l.closed && len(l.dirs) == 0 && l.writer == nil {
+		delete(l.budget.leases, l)
+	}
+}
+
+func (l *diskLease) track(dir string) {
+	if l != nil {
+		l.budget.mu.Lock()
+		l.dirs[dir] = struct{}{}
+		l.budget.leases[l] = struct{}{}
+		l.budget.mu.Unlock()
+	}
+}
+
+func (w *diskWriter) stop() {
+	if !w.failed {
+		w.failed = true
+		w.cancel(errDiskFull)
+	}
+}
+
+// Only the owner can declare a workspace quiescent. No scan of a live writer
+// can credit bytes: it can see both an old file and its replacement even when
+// Statfs saw only one. Quiescence changes under mu, before mutation resumes.
+func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
+	type observation struct {
+		lease *diskLease
+		used  int64
+		idle  bool
+	}
+	var writers []observation
+	var pending int64
+	for lease := range b.leases {
+		lease.reapLocked()
+		if lease.closed && lease.writer == nil {
+			continue
+		}
+		pending += lease.limit
+		w := lease.writer
+		if w == nil {
+			continue
+		}
+		used, err := diskAllocated(lease.dirs)
+		if err != nil {
+			if !w.failed {
+				log.Printf("measure download workspace: %v", err)
+				w.stop()
+			}
+			used = 0
+		}
+		idle := !w.failed && (w.idle || lease == checkpoint)
+		if idle {
+			pending -= min(lease.limit, used)
+		}
+		writers = append(writers, observation{lease, used, idle})
+	}
+	free, err := b.free()
+	if err != nil {
+		log.Printf("disk space check: %v", err)
+	}
+	room := free - b.floor - pending
+	stopping, newStop := false, false
+	for _, obs := range writers {
+		lease, w := obs.lease, obs.lease.writer
+		if !w.failed {
+			if err != nil {
+				if !w.idle {
+					w.stop()
+				}
+			} else if extra := obs.used - lease.limit; extra > 0 {
+				// At a checkpoint the growth is already paid for in Statfs.
+				if obs.idle {
+					extra = 0
+				}
+				if room < extra {
+					w.stop()
+					newStop = true
+					if obs.idle {
+						room -= min(lease.limit, obs.used)
+					}
+				} else {
+					lease.limit = obs.used
+					room -= extra
+				}
+			}
+		}
+		stopping = stopping || w.failed
+	}
+	for _, obs := range writers {
+		w := obs.lease.writer
+		// Stop the overrun first. While it unwinds, stop other writers only
+		// if they're still growing under pressure. Don't stop read-only work.
+		if free < b.floor && !obs.idle && (!stopping || !newStop && obs.used > w.used) {
+			w.stop()
+		}
+		w.used = obs.used
+	}
+	return room, err
+}
+
+func diskAllocated(dirs map[string]struct{}) (int64, error) {
+	var bytes int64
+	seen := make(map[[2]uint64]bool)
+	for dir := range dirs {
+		err := filepath.WalkDir(dir, func(_ string, ent os.DirEntry, err error) error {
+			if os.IsNotExist(err) {
+				return nil // Writers can rename a fragment while it is being sampled.
+			}
+			if err != nil || !ent.Type().IsRegular() {
+				return err
+			}
+			info, err := ent.Info()
+			if os.IsNotExist(err) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			stat := info.Sys().(*syscall.Stat_t)
+			id := [2]uint64{uint64(stat.Dev), stat.Ino}
+			if !seen[id] {
+				seen[id] = true
+				bytes += stat.Blocks * 512
+			}
+			return nil
+		})
+		if err != nil {
+			return 0, err
+		}
+	}
+	return bytes, nil
+}
+
+// Transfer a part's allowance, never its cancellation. The grant belongs to
+// the actual writer, including a source flight that outlives its first caller.
+func monitorDiskWrite(ctx context.Context, dir string, estimate int64) (context.Context, func() error, error) {
+	scope := diskScopeFrom(ctx)
+	b, part := scope.budget, scope.lease
+	if b == nil {
+		return ctx, func() error { return nil }, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ctx, nil, err
+	}
+	limit := max(estimate, 1)
+	if part != nil && !part.closed && part.writer == nil && part.limit > 0 {
+		free, err := b.free()
+		if err != nil || free < b.floor {
+			return ctx, nil, errDiskFull
+		}
+		limit = min(limit, part.limit)
+		part.limit -= limit
+	} else if room, err := b.sampleLocked(nil); err != nil || room < limit {
+		return ctx, nil, errDiskFull
+	}
+	lease := &diskLease{budget: b, limit: limit, dirs: map[string]struct{}{dir: {}}}
+	work, cancel := context.WithCancelCause(context.WithValue(ctx, diskScopeKey{}, diskScope{budget: b, lease: lease, dir: dir}))
+	lease.writer = &diskWriter{cancel: cancel}
+	b.leases[lease] = struct{}{}
+	b.active++
+	if !b.monitoring {
+		b.monitoring = true
+		go b.monitor()
+	}
+	return work, func() error {
+		b.mu.Lock()
+		if work.Err() == nil && !lease.writer.idle {
+			b.sampleLocked(lease)
+		}
+		cause := context.Cause(work)
+		lease.writer = nil
+		b.active--
+		lease.closed = true
+		lease.reapLocked()
+		b.mu.Unlock()
+		cancel(nil)
+		if errors.Is(cause, errDiskFull) {
+			return errDiskFull
+		}
+		return nil
+	}, nil
+}
+
+func (b *diskBudget) monitor() {
+	ticker := time.NewTicker(diskSampleInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		b.mu.Lock()
+		if b.active == 0 {
+			b.monitoring = false
+			b.mu.Unlock()
+			return
+		}
+		b.sampleLocked(nil)
+		b.mu.Unlock()
+	}
+}
+
+// Call only after the writing process group has stopped or the sole
+// in-process writer is synchronously paused. No other owner can mutate dir.
+// With idle, this guarantee lasts until resumeDiskWrite or startDiskWrite.
+func diskCheckpoint(ctx context.Context, idle bool) error {
+	scope := diskScopeFrom(ctx)
+	if scope.dir != "" && ctx.Err() == nil {
+		scope.budget.mu.Lock()
+		scope.lease.writer.idle = idle
+		scope.budget.sampleLocked(scope.lease)
+		scope.budget.mu.Unlock()
+	}
+	if errors.Is(context.Cause(ctx), errDiskFull) {
+		return errDiskFull
+	}
+	return nil
+}
+
+func checkpointDiskWrite(ctx context.Context) error { return diskCheckpoint(ctx, true) }
+
+// Invalidate credit before changing a quiescent workspace, including cleanup.
+func resumeDiskWrite(ctx context.Context) {
+	scope := diskScopeFrom(ctx)
+	if scope.dir != "" {
+		scope.budget.mu.Lock()
+		scope.lease.writer.idle = false
+		scope.budget.mu.Unlock()
+	}
+}
+
+func startDiskWrite(ctx context.Context) error {
+	scope := diskScopeFrom(ctx)
+	if scope.dir != "" {
+		b := scope.budget
+		b.mu.Lock()
+		w := scope.lease.writer
+		w.idle = false
+		if ctx.Err() == nil {
+			if free, err := b.free(); err != nil || free < b.floor {
+				w.stop()
+			}
+		}
+		b.mu.Unlock()
+	}
+	return context.Cause(ctx)
+}
+
+func diskSpaceError(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
+
+func diskCommandError(ctx context.Context, err error, stderr string) error {
+	if diskErr := diskCheckpoint(ctx, false); diskErr != nil {
+		return diskErr
+	}
+	scope := diskScopeFrom(ctx)
+	if scope.dir != "" && err != nil && ctx.Err() == nil {
+		msg := strings.ToLower(stderr)
+		if diskSpaceError(err) || strings.Contains(msg, "no space left on device") || strings.Contains(msg, "disk quota exceeded") {
+			scope.budget.mu.Lock()
+			scope.lease.writer.stop()
+			scope.budget.mu.Unlock()
+			return context.Cause(ctx)
+		}
+	}
+	return nil
+}
+
+func estimateTrackBytes(seconds int, format, quality string) int64 {
+	if seconds <= 0 {
+		seconds = averageTrackSeconds
+	}
+	return estimateAudioSize(seconds, format, quality)
+}
+
 // estimateSelectionBytes estimates the audio size of the tracks start to end (1-based) of a
 // playlist selection: the known length of each track, or an average track without one.
 func estimateSelectionBytes(preview mediaPreview, start, end int, format, quality string) int64 {
 	var total int64
 	for position := start; position <= end; position++ {
-		seconds := averageTrackSeconds
-		if position >= 1 && position <= len(preview.Tracks) && preview.Tracks[position-1].Seconds > 0 {
+		seconds := 0
+		if position >= 1 && position <= len(preview.Tracks) {
 			seconds = preview.Tracks[position-1].Seconds
 		}
-		total += estimateAudioSize(seconds, format, quality)
+		total += estimateTrackBytes(seconds, format, quality)
 	}
 	return total
-}
-
-// Snapshots use stable video IDs and reject known oversize tracks before transfer.
-// Don't reserve space for those tracks (or for unavailable snapshot entries).
-func (d *downloader) playlistReservation(preview mediaPreview, start, end int, format, quality string) int64 {
-	if !hasPlaylistSnapshot(preview, start, end) {
-		return estimateSelectionBytes(preview, start, end, format, quality)
-	}
-	var bytes int64
-	for _, track := range preview.PlaylistSnapshot[start-1 : end] {
-		if track.ID != "" {
-			bytes += d.trackReservation(track.Seconds, format, quality)
-		}
-	}
-	return bytes
-}
-
-func (d *downloader) trackReservation(seconds int, format, quality string) int64 {
-	if seconds <= 0 {
-		seconds = averageTrackSeconds
-	} else if d.maxFileSize > 0 && seconds > d.maxDurationFor(format, quality) {
-		return 0
-	}
-	return estimateAudioSize(seconds, format, quality)
 }
 
 // playlistZIPBatchSize is the number of tracks downloaded and packed per ZIP batch: as many

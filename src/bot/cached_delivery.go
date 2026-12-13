@@ -2,12 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"time"
 )
 
 // Mixed cached/local playlist results are sent in source order. A rejected
 // Telegram file_id is invalidated and downloaded once through the normal gate.
-func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, lang string, summary bool, reporters ...*statusReporter) deliveryReport {
+func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, lang string, summary bool, reporters ...*statusReporter) (deliveryReport, error) {
 	defer a.downloader.clearSessions(results)
 	var reporter *statusReporter
 	if len(reporters) > 0 {
@@ -15,6 +16,7 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 	}
 	ctx := reporterContext(reporter)
 	report := deliveryReport{}
+	var diskErr error
 	for i, result := range results {
 		// The outer call retains the original sessions until every item is sent.
 		result.Session = ""
@@ -22,6 +24,10 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 			report.Interrupted = true
 			report.Failed += len(results) - i
 			break
+		}
+		if result.diskFull {
+			report.Failed++
+			continue
 		}
 		if result.Position == 0 {
 			result.Position, result.Total = i+1, len(results)
@@ -47,32 +53,35 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 				fresh, downloadErr := a.runDownloadRangeQueuedWithPreview(ctx, result.URL, format, result.Quality, 0, 0, preview, nil, nil)
 				if downloadErr == nil && len(fresh) == 1 {
 					fresh[0].Position, fresh[0].Total = result.Position, result.Total
-					report.add(a.sendResultsIndividuallyWithSummary(chatID, fresh, format, lang, false, reporters...))
+					sent, err := a.sendResultsIndividuallyWithSummary(chatID, fresh, format, lang, false, reporters...)
+					report.add(sent)
+					if err != nil {
+						return report, err
+					}
 					continue
 				}
 				a.downloader.clearSessions(fresh)
+				if errors.Is(downloadErr, errDiskFull) {
+					report.Failed++
+					diskErr = downloadErr
+					continue
+				}
 				if downloadErr != nil {
 					err = downloadErr
 				}
 			}
 			result.Cached, result.Error = nil, err.Error()
 		}
-		if result.FilePath != "" && result.Error == "" && !result.TooLarge {
-			// A playlist can repeat a file or retain several tracks in one
-			// session. Individual delivery must not clean a later item's files.
-			local, err := a.downloader.cloneResults([]downloadResult{result})
-			if err != nil {
-				result.Error = err.Error()
-			} else {
-				result = local[0]
-			}
+		sent, err := a.sendResultsIndividuallyWithSummary(chatID, []downloadResult{result}, format, lang, false, reporters...)
+		report.add(sent)
+		if err != nil {
+			return report, err
 		}
-		report.add(a.sendResultsIndividuallyWithSummary(chatID, []downloadResult{result}, format, lang, false, reporters...))
 	}
-	if summary && !report.Interrupted {
+	if summary && diskErr == nil && !report.Interrupted {
 		a.sendPlaylistSummary(chatID, report, lang)
 	}
-	return report
+	return report, diskErr
 }
 
 // only local files may enter an archive, so ZIP jobs omit file_id lookups.
