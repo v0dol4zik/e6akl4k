@@ -683,9 +683,29 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	defer stopProgress()
 	finishCacheStatus := func(key string, markup *tgbotapi.InlineKeyboardMarkup) {
 		stopProgress()
+		text := locale.Text(key, lang)
+		if status != nil {
+			edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, text)
+			edit.ParseMode = "HTML"
+			edit.ReplyMarkup = markup
+			ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+			_, err := telegram.SendContext(ctx, a.bot, edit)
+			cancel()
+			if err == nil {
+				return
+			}
+			// SendContext already retries when possible. Don't bypass a remaining server delay.
+			if apiErr, ok := telegram.APIError(err); ok && apiErr.RetryAfter > 0 {
+				return
+			}
+		}
+		if a.ctx.Err() != nil {
+			return
+		}
+		// A stalled edit may have exhausted its entire deadline.
 		ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
 		defer cancel()
-		a.replaceStatusWithMarkup(ctx, chatID, status, locale.Text(key, lang), markup)
+		a.sendTextContext(ctx, chatID, text, "HTML", markup)
 	}
 	downloadCtx = withStatusReporter(downloadCtx, reporter)
 

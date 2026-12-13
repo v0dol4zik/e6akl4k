@@ -825,19 +825,14 @@ func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang
 
 // replaceStatusText rewrites a status message with text (HTML) and falls back to a new message.
 func (a *app) replaceStatusText(chatID int64, status *tgbotapi.Message, text string) {
-	a.replaceStatusWithMarkup(context.Background(), chatID, status, text, nil)
-}
-
-func (a *app) replaceStatusWithMarkup(ctx context.Context, chatID int64, status *tgbotapi.Message, text string, markup *tgbotapi.InlineKeyboardMarkup) {
 	if status != nil {
 		edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, text)
 		edit.ParseMode = "HTML"
-		edit.ReplyMarkup = markup
-		if _, err := telegram.SendContext(ctx, a.bot, edit); err == nil {
+		if _, err := telegram.Send(a.bot, edit); err == nil {
 			return
 		}
 	}
-	a.sendTextContext(ctx, chatID, text, "HTML", markup)
+	a.sendText(chatID, text, "HTML", nil)
 }
 
 func batchPreviewText(previews []mediaPreview, failed []string, lang string) string {
