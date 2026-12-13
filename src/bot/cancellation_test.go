@@ -587,3 +587,90 @@ func TestCancellationStopsRemainingAlbumFallback(t *testing.T) {
 		t.Fatalf("groups=%d individual=%d delivered=%d; want one accepted fallback and no further sends", groups, individual, report.Delivered)
 	}
 }
+
+func TestMultipartAlbumDelivery(t *testing.T) {
+	const rejection = `{"ok":false,"error_code":400,"description":"bad album"}`
+	for _, tc := range []struct {
+		name, body            string
+		transportErr          error
+		cancel                bool
+		individual, delivered int
+	}{
+		{name: "fallback", body: rejection, individual: 2, delivered: 2},
+		{name: "success", body: `{"ok":true,"result":[{"message_id":1},{"message_id":2}]}`, delivered: 2},
+		{name: "timeout", transportErr: context.DeadlineExceeded},
+		{name: "connection lost", transportErr: io.ErrUnexpectedEOF},
+		{name: "incomplete", body: `{"error_code":400}`},
+		{name: "cancelled", body: rejection, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBatchHarness(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			base := h.app.bot.Client
+			var groups, individual int
+			h.app.bot.Client = telegramClientFunc(func(r *http.Request) (*http.Response, error) {
+				method := filepath.Base(r.URL.Path)
+				if method != "sendMediaGroup" && method != "sendAudio" {
+					return base.Do(r)
+				}
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					return nil, err
+				}
+				if method == "sendAudio" {
+					individual++
+					return base.Do(r)
+				}
+				groups++
+				if tc.cancel {
+					cancel()
+				}
+				if tc.transportErr != nil {
+					return nil, tc.transportErr
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			path := filepath.Join(t.TempDir(), "track.mp3")
+			if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			track := downloadResult{FilePath: path}
+			report := h.app.sendResultsIndividuallyWithSummary(10, []downloadResult{track, track}, "mp3", "en", false, &statusReporter{ctx: ctx})
+			if groups != 1 || individual != tc.individual || report.Delivered != tc.delivered || report.Failed != 2-tc.delivered || report.Interrupted != tc.cancel {
+				t.Fatalf("groups=%d individual=%d report=%+v", groups, individual, report)
+			}
+		})
+	}
+}
+
+func TestMultipartSingleTrackRejection(t *testing.T) {
+	h := newBatchHarness(t)
+	base := h.app.bot.Client.(handlerClient).handler
+	var attempts int
+	h.app.bot.Client = handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch filepath.Base(r.URL.Path) {
+		case "sendMediaGroup":
+			t.Fatal("unexpected album upload for one track")
+		case "sendAudio":
+			attempts++
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+				t.Fatal("expected multipart audio upload")
+			}
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Fatal(err)
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"bad audio"}`)
+		default:
+			base.ServeHTTP(w, r)
+		}
+	})}
+	path := filepath.Join(t.TempDir(), "track.mp3")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report := h.app.sendResultsIndividuallyWithSummary(10, []downloadResult{{FilePath: path}}, "mp3", "en", false)
+	if attempts != 1 || report.Delivered != 0 || report.Failed != 1 || report.Interrupted {
+		t.Fatalf("attempts=%d report=%+v; want one failed upload without fallback or cancellation", attempts, report)
+	}
+}

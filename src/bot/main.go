@@ -1420,7 +1420,7 @@ groups:
 				break
 			}
 			log.Printf("Не удалось отправить группу аудио: %v", sendErr)
-			if !telegram.CanFallbackToIndividual(sendErr) {
+			if len(batch) == 1 || !telegram.CanFallbackToIndividual(sendErr) {
 				for _, item := range batch {
 					failures.add(item.index+1, sendErr.Error())
 					a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(sendErr.Error())), "HTML", nil)

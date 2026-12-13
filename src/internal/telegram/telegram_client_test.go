@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -209,4 +210,139 @@ func (c handlerClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	w := httptest.NewRecorder()
 	c.handler.ServeHTTP(w, req)
 	return w.Result(), nil
+}
+
+func TestTelegramUploadErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name, body               string
+		status, code, retryAfter int
+	}{
+		{"rejected", `{"ok":false,"error_code":400,"description":"bad album"}`, 200, 400, 0},
+		{"server error", `{"ok":false,"error_code":500,"description":"temporary"}`, 400, 500, 0},
+		{"rate limited", `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":2}}`, 429, 429, 2},
+		{"missing code", `{"ok":false,"description":"bad album"}`, 400, 0, 0},
+		{"missing ok", `{"error_code":400,"description":"bad album"}`, 400, 0, 0},
+		{"null ok", `{"ok":null,"error_code":400}`, 400, 0, 0},
+		{"conflicting result", `{"ok":false,"error_code":400,"result":[{}]}`, 400, 0, 0},
+		{"incomplete rate limit", `{"error_code":429,"parameters":{"retry_after":2}}`, 429, 0, 0},
+		{"truncated", `{"ok":false,"error_code":400,`, 400, 0, 0},
+		{"invalid suffix", `{"ok":false,"error_code":400,"description":"bad album"}oops`, 400, 0, 0},
+		{"oversized rejection", `{"ok":false,"error_code":400}` + strings.Repeat(" ", maxUploadResponseBytes), 400, 0, 0},
+		{"proxy", `Bad Request`, 400, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts int
+			client := handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if filepath.Base(r.URL.Path) == "getMe" {
+					fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true}}`)
+					return
+				}
+				attempts++
+				if !strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+					t.Fatal("expected multipart upload")
+				}
+				if _, err := io.Copy(io.Discard, r.Body); err != nil {
+					t.Fatal(err)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			})}
+			bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			previousSleep := telegramSleep
+			telegramSleep = func(time.Duration) {}
+			t.Cleanup(func() { telegramSleep = previousSleep })
+			track := tgbotapi.NewInputMediaAudio(tgbotapi.FileBytes{Name: "test.mp3", Bytes: []byte("fixture")})
+			_, err = SendMediaGroupContext(context.Background(), bot, tgbotapi.NewMediaGroup(10, []interface{}{track, track}))
+			apiErr, ok := APIError(err)
+			wantAttempts := 1
+			if tc.retryAfter > 0 {
+				wantAttempts = telegramMaxAttempts
+			}
+			if err == nil || (tc.code != 0 && !ok) || apiErr.Code != tc.code || apiErr.RetryAfter != tc.retryAfter || attempts != wantAttempts || CanFallbackToIndividual(err) != (tc.code == 400) {
+				t.Fatalf("err=%v code=%d retry_after=%d attempts=%d fallback=%t", err, apiErr.Code, apiErr.RetryAfter, attempts, CanFallbackToIndividual(err))
+			}
+		})
+	}
+}
+
+func TestTelegramOrdinaryErrorCode(t *testing.T) {
+	bot, calls := retryTestBot(t, "sendMessage", 1)
+	_, err := Send(bot, tgbotapi.NewMessage(10, "fixture"))
+	if apiErr, ok := APIError(err); !ok || apiErr.Code != 500 || apiErr.Message != "temporary" || calls.Load() != 1 {
+		t.Fatalf("err=%v code=%d attempts=%d", err, apiErr.Code, calls.Load())
+	}
+}
+
+type trackedUploadBody struct {
+	io.Reader
+	closes int
+}
+
+func (b *trackedUploadBody) Close() error {
+	b.closes++
+	return nil
+}
+
+type cancelUploadRead func() error
+
+func (cancel cancelUploadRead) Read([]byte) (int, error) { return 0, cancel() }
+
+func TestMultipartResponseBody(t *testing.T) {
+	const success = `{"ok":true,"result":[{"message_id":1},{"message_id":2}]}`
+	const rejection = `{"ok":false,"error_code":400,"description":"bad album"}`
+	atLimit := success + strings.Repeat(" ", maxUploadResponseBytes-len(success))
+	for _, tc := range []struct {
+		name, data       string
+		readErr          error
+		replay, fallback bool
+	}{
+		{name: "success at limit", data: atLimit, replay: true},
+		{name: "rejected", data: rejection, fallback: true},
+		{name: "malformed", data: `{"ok":false,`},
+		{name: "incomplete", data: `{"error_code":400}`},
+		{name: "oversized", data: atLimit + "  "},
+		{name: "read failure", data: rejection, readErr: io.ErrUnexpectedEOF},
+		{name: "cancel during read", data: rejection, readErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := strings.NewReader(tc.data)
+			body := &trackedUploadBody{Reader: source}
+			if tc.readErr == context.Canceled {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				body.Reader = io.MultiReader(source, cancelUploadRead(func() error {
+					cancel()
+					return ctx.Err()
+				}))
+			} else if tc.readErr != nil {
+				body.Reader = io.MultiReader(source, iotest.ErrReader(tc.readErr))
+			}
+			resp, err := checkUploadResponse(&http.Response{Body: body})
+			if body.closes != 1 {
+				t.Fatalf("original body closed %d times", body.closes)
+			}
+			if tc.replay {
+				if err != nil || resp == nil || resp.Body == body {
+					t.Fatalf("missing replacement body: %v", err)
+				}
+				data, readErr := io.ReadAll(resp.Body)
+				if closeErr := resp.Body.Close(); readErr != nil || closeErr != nil || string(data) != tc.data || body.closes != 1 {
+					t.Fatalf("replay bytes=%d read=%v close=%v original closes=%d", len(data), readErr, closeErr, body.closes)
+				}
+				return
+			}
+			if resp != nil || err == nil || CanFallbackToIndividual(err) != tc.fallback {
+				t.Fatalf("response=%v err=%v", resp, err)
+			}
+			if tc.readErr != nil && !errors.Is(err, tc.readErr) {
+				t.Fatalf("read error=%v", err)
+			}
+			if len(tc.data) > maxUploadResponseBytes && (!errors.Is(err, errUploadResponseTooLarge) || source.Len() != 1 || retryableTelegramResponse(err, true)) {
+				t.Fatalf("overflow err=%v unread=%d", err, source.Len())
+			}
+		})
+	}
 }
