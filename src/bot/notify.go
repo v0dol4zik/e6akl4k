@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"html"
 	"log"
 	"strconv"
@@ -41,19 +43,29 @@ type pendingNotice struct {
 	ExpiresAt time.Time
 }
 
+var (
+	errNoticeSkipped = errors.New("recipient no longer eligible")
+	errNoticeConsent = errors.New("cannot verify broadcast consent")
+)
+
 type noticeReport struct {
 	Total, Delivered, Unreachable, Failed int
+	Skipped, VerificationFailed           int
 }
 
 func (r *noticeReport) add(userID int64, err error) {
 	switch {
 	case err == nil:
 		r.Delivered++
+	case errors.Is(err, errNoticeSkipped):
+		r.Skipped++
+	case errors.Is(err, errNoticeConsent):
+		r.VerificationFailed++
 	case noticeUnreachable(err):
 		r.Unreachable++
 	default:
 		r.Failed++
-		log.Printf("Не удалось доставить оповещение %d: %v", userID, err)
+		log.Printf("Не удалось доставить оповещение %d: %s", userID, redactTraceText(err.Error()))
 	}
 }
 
@@ -128,25 +140,51 @@ func noticeExcerpt(n notice) string {
 	return shortenRunes(n.Text, 200)
 }
 
-// deliverNotice sends one notice, with the mute switch when markup is given.
 func (a *app) deliverNotice(n notice, chatID int64, markup *tgbotapi.InlineKeyboardMarkup) error {
-	var config tgbotapi.Chattable
+	_, err := telegram.Send(a.bot, n.config(chatID, markup))
+	return err
+}
+
+func (a *app) deliverBroadcastNotice(n notice, recipient noticeRecipient) error {
+	id := recipient.UserID
+	config := n.config(id, notifyKeyboard(id, false, true, recipient.Lang))
+	message, err := telegram.SendChecked(a.ctx, a.bot, config, func() error {
+		// The read finishes before each attempt. An opt-out after this check
+		// cannot prevent a request already being submitted to Telegram.
+		allowed, err := a.store.broadcastAllowed(a.ctx, id)
+		if a.ctx.Err() != nil {
+			return a.ctx.Err()
+		}
+		if err != nil {
+			log.Printf("Ошибка проверки подписки на рассылку: %s", redactTraceText(err.Error()))
+			return errNoticeConsent
+		}
+		if !allowed {
+			return errNoticeSkipped
+		}
+		return nil
+	})
+	// The SDK also decodes null and empty results without an error.
+	if err == nil && message.MessageID == 0 {
+		return errors.New("Telegram did not confirm a broadcast message ID")
+	}
+	return err
+}
+
+func (n notice) config(chatID int64, markup *tgbotapi.InlineKeyboardMarkup) tgbotapi.Chattable {
 	if n.Text != "" {
 		message := tgbotapi.NewMessage(chatID, n.Text)
 		message.Entities = n.Entities
 		if markup != nil {
 			message.ReplyMarkup = *markup
 		}
-		config = message
-	} else {
-		copied := tgbotapi.NewCopyMessage(chatID, n.FromChat, n.MessageID)
-		if markup != nil {
-			copied.ReplyMarkup = *markup
-		}
-		config = copied
+		return message
 	}
-	_, err := telegram.Send(a.bot, config)
-	return err
+	copied := tgbotapi.NewCopyMessage(chatID, n.FromChat, n.MessageID)
+	if markup != nil {
+		copied.ReplyMarkup = *markup
+	}
+	return copied
 }
 
 // notifyKeyboard is the switch that mutes or unmutes notices. Under a notice (onNotice) it only
@@ -303,19 +341,23 @@ func (a *app) runBroadcast(n notice, chatID int64, status *tgbotapi.Message, rec
 	pace := time.NewTicker(noticeInterval)
 	defer pace.Stop()
 	progressAt := time.Now().Add(noticeProgressEvery)
-	stopped := false
+	processed := 0
 	for i, recipient := range recipients {
 		if i > 0 {
 			select {
 			case <-a.ctx.Done():
-				stopped = true
 			case <-pace.C:
 			}
 		}
-		if stopped {
+		if a.ctx.Err() != nil {
 			break
 		}
-		report.add(recipient.UserID, a.deliverNotice(n, recipient.UserID, notifyKeyboard(recipient.UserID, false, true, recipient.Lang)))
+		err := a.deliverBroadcastNotice(n, recipient)
+		if a.ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+			break
+		}
+		report.add(recipient.UserID, err)
+		processed++
 		if status != nil && i+1 < len(recipients) && time.Now().After(progressAt) {
 			progressAt = time.Now().Add(noticeProgressEvery)
 			edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, locale.Text("notice_progress", lang, "done", strconv.Itoa(i+1), "total", strconv.Itoa(report.Total)))
@@ -324,13 +366,17 @@ func (a *app) runBroadcast(n notice, chatID int64, status *tgbotapi.Message, rec
 		}
 	}
 	title := "notice_done_title"
-	if stopped {
+	unprocessed := report.Total - processed
+	if unprocessed > 0 {
 		title = "notice_stopped_title"
 	}
-	log.Printf("Рассылка: доставлено %d из %d, недоступны %d, ошибок %d", report.Delivered, report.Total, report.Unreachable, report.Failed)
+	log.Printf("Рассылка: доставлено %d из %d, недоступны %d, ошибок доставки %d, пропущено %d, ошибок проверки %d, не обработано %d",
+		report.Delivered, report.Total, report.Unreachable, report.Failed, report.Skipped, report.VerificationFailed, unprocessed)
 	a.replaceStatusText(chatID, status, locale.Text(title, lang)+"\n"+locale.Text("notice_report", lang,
 		"delivered", strconv.Itoa(report.Delivered), "total", strconv.Itoa(report.Total),
-		"unreachable", strconv.Itoa(report.Unreachable), "failed", strconv.Itoa(report.Failed)))
+		"unreachable", strconv.Itoa(report.Unreachable), "failed", strconv.Itoa(report.Failed),
+		"skipped", strconv.Itoa(report.Skipped), "verification", strconv.Itoa(report.VerificationFailed),
+		"unprocessed", strconv.Itoa(unprocessed)))
 }
 
 // handleDirectNoticeCommand serves the admin-only /msg <tg_id>, sent at once. A user who muted

@@ -219,12 +219,27 @@ func SendOnceContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.
 }
 
 func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
+	return sendContext(ctx, bot, config, nil)
+}
+
+// SendChecked runs check before each send, including after any retry wait.
+// A check error stops the call without submitting or retrying the request.
+func SendChecked(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable, check func() error) (tgbotapi.Message, error) {
+	return sendContext(ctx, bot, config, check)
+}
+
+func sendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable, check func() error) (tgbotapi.Message, error) {
 	var message tgbotapi.Message
 	var err error
 	bot, shutdown := botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return message, err
+		}
+		if check != nil {
+			if err := check(); err != nil {
+				return message, err
+			}
 		}
 		message, err = bot.Send(config)
 		if err != nil && ctx.Err() != nil {
