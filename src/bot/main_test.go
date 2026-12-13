@@ -701,7 +701,11 @@ func TestDeliveryCancelAbortsInFlightDocumentAndStopsNext(t *testing.T) {
 	a.active["cancel-key"] = activeDownload{cancel: cancel, chatID: 10, userID: 10}
 	done := make(chan deliveryReport, 1)
 	go func() {
-		done <- a.sendResultsIndividually(10, []downloadResult{{FilePath: path}, {FilePath: path}}, "flac", "en", &statusReporter{ctx: ctx})
+		report, err := a.sendResultsIndividually(10, []downloadResult{{FilePath: path}, {FilePath: path}}, "flac", "en", &statusReporter{ctx: ctx})
+		if err != nil {
+			t.Error(err)
+		}
+		done <- report
 	}()
 	select {
 	case <-started:

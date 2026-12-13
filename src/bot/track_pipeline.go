@@ -107,25 +107,10 @@ func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), 
 }
 
 func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL, format, quality, lang string, reporter *statusReporter) (deliveryReport, error) {
-	// Reserve for the two largest tracks before launching either. Reserving
-	// finished files independently can otherwise block the earlier ordered track.
-	var largest, second int64
-	for _, item := range items {
-		size := a.downloader.trackReservation(item.Preview.DurationSeconds, format, quality)
-		if size > largest {
-			second, largest = largest, size
-		} else if size > second {
-			second = size
-		}
-	}
-	release, err := a.disk.acquire(ctx, diskBatchFactor*(largest+second), nil)
-	if err != nil {
-		return deliveryReport{}, err
-	}
-	defer release()
 	var admission trackAdmission
+	var diskErr error
 	report := deliveryReport{}
-	err = a.orderedTracks(ctx, len(items), min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers), func(ctx context.Context, i int) preparedTrack {
+	err := a.orderedTracks(ctx, len(items), min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers), func(ctx context.Context, i int) preparedTrack {
 		item := items[i]
 		if cached, ok := a.cachedResult(ctx, item, format, quality); ok {
 			return preparedTrack{results: []downloadResult{cached}}
@@ -139,7 +124,7 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 				return nil, err
 			}
 			defer slot()
-			return a.downloader.downloadRangeWithPreview(ctx, item.URL, format, quality, 0, 0, item.Preview, nil)
+			return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
 		})
 		return preparedTrack{results: results, err: err}
 	}, func(i int, track preparedTrack) error {
@@ -149,6 +134,11 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 			}
 			if errors.Is(track.err, queue.ErrFull) {
 				return track.err
+			}
+			if errors.Is(track.err, errDiskFull) {
+				diskErr = track.err
+				report.Failed++
+				return nil // Can still send the remaining ready/cache-only tracks.
 			}
 			// A failed source must not discard later prepared tracks or suppress
 			// the partial-delivery summary. Request cancellation/admission stay fatal.
@@ -165,11 +155,16 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 				a.checkDownloadCookieFailure(track.results[j].Error, sourceHost(track.results[j].URL))
 			}
 		}
-		report.add(a.sendResultsIndividuallyWithSummary(chatID, track.results, format, lang, false, reporter))
+		sent, err := a.sendResultsIndividuallyWithSummary(chatID, track.results, format, lang, false, reporter)
+		report.add(sent)
 		if report.Interrupted {
 			return ctx.Err()
 		}
-		return nil
+		if errors.Is(err, errDiskFull) {
+			diskErr = err // Only the stale file ID needed a new write.
+			return nil
+		}
+		return err
 	})
-	return report, err
+	return report, firstError(err, diskErr)
 }

@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -119,27 +118,49 @@ func (d *downloader) attachReadyVKCover(ctx context.Context, path string, result
 	if len(data) == 0 {
 		return
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(path), ".vk-cover-")
+	// Artwork is optional. Its rewrite must not cancel the verified audio's writer.
+	root := filepath.Dir(path)
+	if scope := diskScopeFrom(ctx); scope.dir != "" {
+		root = filepath.Dir(scope.dir)
+	}
+	session, err := randomID()
 	if err != nil {
 		return
 	}
-	defer os.RemoveAll(dir)
+	dir := filepath.Join(root, session)
+	if ctx.Err() != nil || os.Mkdir(dir, 0700) != nil {
+		return
+	}
+	work, finish, err := monitorDiskWrite(ctx, dir, regularFileSize(path)+int64(len(data))+4096)
+	defer func() {
+		_ = os.RemoveAll(dir)
+		if finish != nil {
+			_ = finish()
+		}
+	}()
+	if err != nil {
+		return
+	}
 	cover, out := filepath.Join(dir, "cover.img"), filepath.Join(dir, "audio.mp3")
 	if err = os.WriteFile(cover, data, 0600); err != nil {
 		return
 	}
 	started := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	coverCtx, cancel := context.WithTimeout(work, 1500*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, d.ffmpegBin, "-nostdin", "-loglevel", "error", "-i", path, "-i", cover, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-c", "copy", "-disposition:v:0", "attached_pic", "-id3v2_version", "3", out)
+	cmd := mediaCommand(coverCtx, d.ffmpegBin, "-nostdin", "-loglevel", "error", "-i", path, "-i", cover, "-map", "0:a:0", "-map", "1:v:0", "-map_metadata", "0", "-c", "copy", "-disposition:v:0", "attached_pic", "-id3v2_version", "3", out)
 	ok := false
 	defer func() { logMediaStageContext(ctx, "vk_cover_attach", "vk.ru", started, 0, ok) }()
-	if cmd.Run() != nil {
+	stderr := &limitedBuffer{limit: 16 << 10}
+	cmd.Stderr = stderr
+	err = runMediaCommand(coverCtx, cmd)
+	if errors.Is(err, errGroupUnresolved) || diskCommandError(work, err, stderr.String()) != nil || err != nil {
 		return
 	}
 	info, err := os.Stat(out)
 	if err != nil || info.Size() == 0 || (d.maxFileSize > 0 && info.Size() > d.maxFileSize) {
 		return
 	}
+	resumeDiskWrite(ctx)
 	ok = os.Rename(out, path) == nil
 }

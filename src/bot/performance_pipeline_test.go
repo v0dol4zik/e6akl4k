@@ -125,13 +125,12 @@ func TestBatchDownloadsOverlapPreserveOrderAndDeduplicateAliases(t *testing.T) {
 	items := []pendingURL{{URL: "https://youtu.be/aaaaaaaaaaa"}, {URL: "https://youtu.be/bbbbbbbbbbb"}, {URL: "https://youtu.be/ccccccccccc"}, {URL: "https://music.youtube.com/watch?v=aaaaaaaaaaa&si=alias"}}
 	type outcome struct {
 		results []downloadResult
-		release func()
 		err     error
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		r, release, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
-		done <- outcome{r, release, err}
+		r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
+		done <- outcome{r, err}
 	}()
 	for _, id := range []string{"aaaaaaaaaaa", "bbbbbbbbbbb"} {
 		waitMarker(t, dir, id)
@@ -152,7 +151,6 @@ func TestBatchDownloadsOverlapPreserveOrderAndDeduplicateAliases(t *testing.T) {
 	}
 	select {
 	case result := <-done:
-		defer result.release()
 		defer h.app.downloader.clearSessions(result.results)
 		if result.err != nil || len(result.results) != 4 {
 			t.Fatalf("results=%+v err=%v", result.results, result.err)
@@ -217,9 +215,8 @@ func TestBatchContinuationWorksWithoutWaitingQueueAndCancellationCleansFiles(t *
 			items := []pendingURL{{URL: "https://youtu.be/aaaaaaaaaaa"}, {URL: "https://youtu.be/bbbbbbbbbbb"}}
 			done := make(chan error, 1)
 			go func() {
-				r, release, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
+				r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
 				h.app.downloader.clearSessions(r)
-				release()
 				done <- err
 			}()
 			waitMarker(t, dir, "aaaaaaaaaaa")
@@ -245,8 +242,8 @@ func TestBatchContinuationWorksWithoutWaitingQueueAndCancellationCleansFiles(t *
 			if err != nil || len(left) != 0 {
 				t.Fatalf("files left: %v %v", left, err)
 			}
-			if h.app.disk.reserved != 0 {
-				t.Fatalf("reserved=%d", h.app.disk.reserved)
+			if got := diskLeaseCount(h.app.disk); got != 0 {
+				t.Fatalf("disk leases left: %d", got)
 			}
 		})
 	}
@@ -428,8 +425,8 @@ func TestStreamingContinuesAfterTrackDownloadFailure(t *testing.T) {
 					if files, _ := os.ReadDir(h.app.downloader.downloadDir); len(files) != 0 {
 						t.Fatalf("remaining sessions: %v", files)
 					}
-					if h.app.disk.reserved != 0 {
-						t.Fatalf("disk reservation leaked: %d", h.app.disk.reserved)
+					if got := diskLeaseCount(h.app.disk); got != 0 {
+						t.Fatalf("disk leases left: %d", got)
 					}
 				})
 			}
@@ -469,8 +466,8 @@ func TestStreamingCancellationStopsWorkersAndCleansFiles(t *testing.T) {
 	if files, _ := os.ReadDir(h.app.downloader.downloadDir); len(files) != 0 {
 		t.Fatalf("remaining sessions: %v", files)
 	}
-	if h.app.disk.reserved != 0 {
-		t.Fatalf("disk reservation leaked: %d", h.app.disk.reserved)
+	if got := diskLeaseCount(h.app.disk); got != 0 {
+		t.Fatalf("disk leases left: %d", got)
 	}
 	if calls := h.snapshot(); h.count("sendAudio", calls) != 0 {
 		t.Fatalf("cancelled tracks were sent: %+v", calls)
@@ -500,8 +497,8 @@ func TestStreamingQueueRejectionRemainsRequestFailure(t *testing.T) {
 	if files, _ := os.ReadDir(h.app.downloader.downloadDir); len(files) != 0 {
 		t.Fatalf("remaining sessions: %v", files)
 	}
-	if h.app.disk.reserved != 0 {
-		t.Fatalf("disk reservation leaked: %d", h.app.disk.reserved)
+	if got := diskLeaseCount(h.app.disk); got != 0 {
+		t.Fatalf("disk leases left: %d", got)
 	}
 	if calls := h.snapshot(); h.count("sendMessage", calls) != 0 || h.count("sendAudio", calls) != 0 {
 		t.Fatalf("queue rejection was reported as individual track failures: %+v", calls)

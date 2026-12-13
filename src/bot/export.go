@@ -389,6 +389,9 @@ func (a *app) exportFailed(chatID, userID int64, rawURL, stage, lang string, sta
 		text = locale.Text("export_empty", lang)
 	case errors.Is(err, errCoverNotFound):
 		text = locale.Text("cover_not_found", lang)
+	case errors.Is(err, errDiskFull):
+		a.reportError(errorReport{Stage: "disk", ChatID: chatID, UserID: userID, URL: rawURL, Error: err.Error()})
+		text = locale.Text("disk_busy", lang)
 	case errors.Is(err, context.DeadlineExceeded):
 		text = locale.Text("export_timeout", lang)
 	case errors.Is(err, errMusicServiceBlocked):

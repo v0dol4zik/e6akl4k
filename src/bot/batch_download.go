@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"musicbot/src/internal/locale"
@@ -13,16 +14,11 @@ type preparedTrack struct {
 	err     error
 }
 
-// downloadConcurrent admits the request once, then gives each track its own
-// global slot, with a disk reservation for the album. File ownership passes to the caller only
-// after all workers have stopped. Duplicate aliases share a session in this batch.
-func (a *app) downloadConcurrent(ctx context.Context, items []pendingURL, format, quality string, queued func(int)) ([]downloadResult, func(), error) {
-	return a.downloadConcurrentWithReservation(ctx, items, format, quality, queued, true)
-}
-
-func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pendingURL, format, quality string, queued func(int), reserve bool) ([]downloadResult, func(), error) {
+// Each elected source writer reserves its own space. Joining its flight or
+// repeating an alias doesn't spend another grant. Results stay in input order.
+func (a *app) downloadConcurrent(ctx context.Context, items []pendingURL, format, quality string, queued func(int)) ([]downloadResult, error) {
 	if len(items) == 0 {
-		return nil, func() {}, nil
+		return nil, nil
 	}
 	unique := make([]pendingURL, 0, len(items))
 	positions := make([]int, len(items))
@@ -38,20 +34,6 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 		positions[i] = position
 	}
 	prepared := make([]preparedTrack, len(unique))
-	var reservation int64
-	for _, item := range unique {
-		reservation += diskBatchFactor * a.downloader.trackReservation(item.Preview.DurationSeconds, format, quality)
-	}
-	// Reserve the whole album before starting. Per-track waits while retaining
-	// finished files could otherwise wait on this request's own reservation.
-	initialDisk := func() {}
-	var err error
-	if reserve {
-		initialDisk, err = a.disk.acquire(ctx, reservation, nil)
-		if err != nil {
-			return nil, func() {}, err
-		}
-	}
 	jobs := make(chan int, len(unique))
 	for i := range unique {
 		jobs <- i
@@ -70,7 +52,7 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 				return nil, err
 			}
 			defer slot()
-			return a.downloader.downloadRangeWithPreview(ctx, item.URL, format, quality, 0, 0, item.Preview, nil)
+			return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
 		})
 	}
 	var workers sync.WaitGroup
@@ -82,29 +64,26 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 		})
 	}
 	workers.Wait()
-	var once sync.Once
-	release := func() {
-		once.Do(func() {
-			initialDisk()
-		})
+	failure := ctx.Err()
+	if failure == nil {
+		failure = admission.err
 	}
-	if ctx.Err() != nil {
+	if failure != nil {
 		for _, track := range prepared {
 			a.downloader.clearSessions(track.results)
 		}
-		release()
-		return nil, func() {}, ctx.Err()
+		return nil, failure
 	}
-	if admission.err != nil {
-		for _, track := range prepared {
-			a.downloader.clearSessions(track.results)
-		}
-		release()
-		return nil, func() {}, admission.err
-	}
+	var diskErr error
 	results := make([]downloadResult, 0, len(items))
 	for i, position := range positions {
 		track := prepared[position]
+		if errors.Is(track.err, errDiskFull) {
+			diskErr = track.err
+			a.downloader.clearSessions(track.results)
+			results = append(results, downloadResult{diskFull: true})
+			continue
+		}
 		if track.err != nil || len(track.results) == 0 {
 			a.downloader.clearSessions(track.results)
 			reason := locale.Text("unknown_error", locale.Default)
@@ -121,5 +100,5 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 			results = append(results, result)
 		}
 	}
-	return results, release, nil
+	return results, diskErr
 }

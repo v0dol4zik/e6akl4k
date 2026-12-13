@@ -152,6 +152,8 @@ func (a *app) runDownloadTrace(userID, chatID int64, rawURL string, fresh bool) 
 		if handled {
 			if errors.Is(cacheErr, queue.ErrFull) {
 				trace.add("download queue: %s", cacheErr)
+			} else if errors.Is(cacheErr, errDiskFull) {
+				trace.add("download budget: %s", cacheErr)
 			}
 			a.finishDownloadTrace(chatID, status, trace)
 			return
@@ -177,8 +179,11 @@ func (a *app) runDownloadTrace(userID, chatID int64, rawURL string, fresh bool) 
 	}
 	uploadStarted := time.Now()
 	a.updateDownloadTraceStatus(status, trace, "Telegram upload")
-	report := a.sendResultsIndividually(chatID, results, "mp3", lang, &statusReporter{ctx: ctx})
+	report, err := a.sendResultsIndividually(chatID, results, "mp3", lang, &statusReporter{ctx: ctx})
 	trace.add("telegram delivery completed in %s delivered=%d failed=%d", time.Since(uploadStarted).Truncate(time.Millisecond), report.Delivered, report.Failed)
+	if err != nil {
+		trace.add("delivery error: %s", redactTraceText(err.Error()))
+	}
 	a.finishDownloadTrace(chatID, status, trace)
 }
 

@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 	"unicode"
 
@@ -71,6 +70,8 @@ type downloadResult struct {
 	Error    string
 	Session  string
 	CacheKey string
+	disk     *diskLease
+	diskFull bool
 	// URL is the track's own page, used to offer a lighter format when the file does not fit.
 	URL string
 	// Source names the original download host for captions when the URL is absent.
@@ -507,24 +508,43 @@ func (d *downloader) downloadRange(ctx context.Context, url, format, quality str
 // downloadRangeWithPreview reuses the metadata already obtained for a single-track preview.
 // Playlists and incomplete previews still take the probe path, because range selection and size
 // checks need the fresh entry list.
-func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, quality string, rangeStart, rangeEnd int, preview mediaPreview, progress downloadProgress) ([]downloadResult, error) {
+func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, quality string, rangeStart, rangeEnd int, preview mediaPreview, progress downloadProgress) (output []downloadResult, returnErr error) {
 	session, err := randomID()
 	if err != nil {
 		return nil, err
 	}
 	sessionDir := filepath.Join(d.downloadDir, session)
 	if err := os.Mkdir(sessionDir, 0o700); err != nil {
+		if diskSpaceError(err) {
+			return nil, errDiskFull
+		}
 		return nil, fmt.Errorf("создать каталог сессии: %w", err)
 	}
-	keepSession := false
-	defer func() {
-		if !keepSession {
-			_ = os.RemoveAll(sessionDir)
-		}
-	}()
-
 	ctx, cancel := context.WithTimeout(ctx, downloadTimeout)
 	defer cancel()
+	keepSession := false
+	var lease *diskLease
+	var work context.Context
+	var finishDisk func() error
+	defer func() {
+		if finishDisk != nil {
+			if err := checkpointDiskWrite(work); err != nil || diskSpaceError(returnErr) {
+				keepSession, output, returnErr = false, nil, firstError(err, errDiskFull)
+			}
+		}
+		if !keepSession {
+			if finishDisk != nil {
+				resumeDiskWrite(work)
+			}
+			d.clearSession(session)
+		}
+		if finishDisk != nil {
+			_ = finishDisk()
+		}
+		if !keepSession {
+			lease.reconcile()
+		}
+	}()
 
 	// Each batch of a playlist is downloaded by position, so the flat listing is enough to select
 	// it; the metadata of downloaded tracks is then taken from the yt-dlp manifest.
@@ -583,6 +603,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 
 	results := make([]downloadResult, selectionCount)
 	selected := make([]int, 0, selectionCount)
+	var diskEstimate int64
 	for original := start; original <= end; original++ {
 		i := original - start
 		entry := entries[original-1]
@@ -596,10 +617,21 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 			continue
 		}
 		selected = append(selected, original)
+		diskEstimate += estimateTrackBytes(int(entry.Duration), format, quality)
 	}
 
 	if len(selected) == 0 {
 		return results, nil
+	}
+
+	work, finishDisk, err = monitorDiskWrite(ctx, sessionDir, diskBatchFactor*diskEstimate)
+	if err != nil {
+		return nil, err
+	}
+	ctx = work
+	lease = diskScopeFrom(ctx).lease
+	for i := range results {
+		results[i].disk = lease
 	}
 
 	var vkCover <-chan []byte
@@ -610,6 +642,12 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 	downloadErrors, runErr := d.runDownload(ctx, url, format, quality, sessionDir, manifest, selected, isPlaylist, progress, len(selected))
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if errors.Is(runErr, errDiskFull) || diskSpaceError(runErr) {
+		return nil, errDiskFull
+	}
+	if err := checkpointDiskWrite(ctx); err != nil {
+		return nil, err
 	}
 	downloaded, parseErr := readManifest(manifest)
 	if parseErr != nil {
@@ -672,11 +710,15 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 			}
 			_ = os.Remove(path)
 			path = encoded
+			if err := checkpointDiskWrite(ctx); err != nil {
+				return nil, err
+			}
 		}
 		results[resultIndex].FilePath = path
 		results[resultIndex].applyManifest(downloaded[match], format, quality)
 		if _, vk := parseVKMusicURL(url); vk {
 			if err := d.verifyVKMusicAudio(ctx, path, max(int(entry.Duration), results[resultIndex].DurationSeconds)); err != nil {
+				resumeDiskWrite(ctx)
 				_ = os.Remove(path)
 				results[resultIndex].FilePath = ""
 				results[resultIndex].Error = err.Error()
@@ -686,6 +728,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		}
 		if yandexMusicLink(url) {
 			if err := d.verifyYandexMusicAudio(ctx, path, max(int(entry.Duration), results[resultIndex].DurationSeconds)); err != nil {
+				resumeDiskWrite(ctx)
 				_ = os.Remove(path)
 				results[resultIndex].FilePath = ""
 				results[resultIndex].Error = err.Error()
@@ -850,6 +893,10 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			if fastStderr, fastErr := d.runProbeJSONDownload(ctx, raw, url, argsFor, sessionDir, manifest, selected, playlist, progress, total); fastErr == nil && probeJSONDownloaded(manifest) {
 				logMediaStageContext(ctx, "source_download", sourceHost(url), started, regularFilesSize(sessionDir), true, "format", format, "quality", quality, "probe_json", "hit")
 				return fastStderr, nil
+			} else if errors.Is(fastErr, errDiskFull) || diskSpaceError(fastErr) {
+				return "", errDiskFull
+			} else if ctx.Err() != nil {
+				return "", context.Cause(ctx)
 			} else if fastErr != nil {
 				log.Printf("Загрузка из probe json не удалась, обновляю источник: %v", fastErr)
 			}
@@ -964,6 +1011,9 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 			cookies, cleanup, cookieErr := d.isolatedCookieFile()
 			if cookieErr != nil {
 				cleanup()
+				if diskSpaceError(cookieErr) {
+					return "", errDiskFull
+				}
 				break
 			}
 			log.Printf("YouTube просит вход, повторяю загрузку %d из %d с cookies", len(missing), len(selected))
@@ -1042,19 +1092,11 @@ func youtubeSignInRequired(stderr string) bool {
 	return false
 }
 
-func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, manifest string, progress downloadProgress, total int) ([]byte, string, error) {
-	route, _ := ctx.Value(yandexDownloadRouteKey{}).(yandexDownloadRoute)
-	ctx, cancel := context.WithCancelCause(ctx)
+func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string, manifest string, progress downloadProgress, total int) ([]byte, string, error) {
+	route, _ := writeCtx.Value(yandexDownloadRouteKey{}).(yandexDownloadRoute)
+	ctx, cancel := context.WithCancelCause(writeCtx)
 	defer cancel(nil)
-	cmd := exec.CommandContext(ctx, d.bin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return os.ErrProcessDone
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = 5 * time.Second
+	cmd := mediaCommand(ctx, d.bin, args...)
 	stdout := &limitedBuffer{limit: 64 * 1024}
 	events := newDownloadEvents(ctx, args)
 	if route.source != "" {
@@ -1098,15 +1140,23 @@ func (d *downloader) runWithProgressOnce(ctx context.Context, args []string, man
 			}
 		}()
 	}
-	err := cmd.Run()
+	err := runMediaCommand(ctx, cmd)
+	close(stopProgress)
+	progressDone.Wait()
+	if errors.Is(err, errGroupUnresolved) {
+		// The copier owns the event streams until Wait; never flush partial lines.
+		return nil, "", err
+	}
 	if ctx.Err() != nil {
 		err = context.Cause(ctx)
 	}
+	diskErr := diskCommandError(writeCtx, err, stderr.String())
 	stdoutEvents.close()
 	stderrEvents.close()
-	events.close(err == nil)
-	close(stopProgress)
-	progressDone.Wait()
+	events.close(err == nil && diskErr == nil)
+	if diskErr != nil {
+		return nil, "", diskErr
+	}
 	if completed := progressLineCount(manifest); completed > lastCompleted && progress != nil && total > 1 {
 		progress(completed, total)
 	}
@@ -1255,35 +1305,39 @@ func (d *downloader) runOnce(ctx context.Context, args []string) ([]byte, string
 // Cookie validation may receive private playlist data or malformed cookie rows. Its output is
 // classified internally and never copied verbatim to application logs.
 func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailure bool) ([]byte, string, error) {
-	cmd := exec.CommandContext(ctx, d.bin, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return os.ErrProcessDone
-		}
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = 5 * time.Second
-	var stdout bytes.Buffer
-	privateStdout := &limitedBuffer{limit: 1024 * 1024}
+	cmd := mediaCommand(ctx, d.bin, args...)
+	// A quarantined command can retain its sinks indefinitely. Keep one
+	// extra byte to reject oversized metadata instead of parsing a prefix.
+	const maxMetadata = 8 << 20
+	var stdout limitedBuffer
 	stderr := &limitedBuffer{limit: 256 * 1024}
-	cmd.Stdout = &stdout
+	cmd.Stdout = &stdout.buf
 	if !logFailure {
-		cmd.Stdout = privateStdout
+		stdout.limit = 1 << 20
+		cmd.Stdout = &stdout
+	} else if diskScopeFrom(ctx).dir != "" {
+		stdout.limit = maxMetadata + 1
+		cmd.Stdout = &stdout
 	}
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := runMediaCommand(ctx, cmd)
+	if errors.Is(err, errGroupUnresolved) {
+		return nil, "", err
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
+	}
+	if diskErr := diskCommandError(ctx, err, stderr.String()); diskErr != nil {
+		return nil, "", diskErr
 	}
 	message, err := vkMusicProcessError(args, stderr.String(), err)
 	if err != nil && logFailure {
 		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
 	}
-	if !logFailure {
-		return []byte(privateStdout.String()), message, err
+	if stdout.limit != 0 && stdout.buf.Len() > maxMetadata {
+		return nil, message, firstError(err, errors.New("yt-dlp metadata exceeds 8 MiB"))
 	}
-	return stdout.Bytes(), message, err
+	return stdout.buf.Bytes(), message, err
 }
 
 func (d *downloader) isolatedCookieFile() (string, func(), error) {
@@ -1447,6 +1501,7 @@ func (d *downloader) clearSessions(results []downloadResult) {
 		if result.Session != "" && !cleared[result.Session] {
 			cleared[result.Session] = true
 			d.clearSession(result.Session)
+			result.disk.reconcile()
 		}
 	}
 }

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"html"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -441,7 +443,7 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 		if ctx.Err() != nil {
 			return true, "", false, ctx.Err()
 		}
-		if errors.Is(err, queue.ErrFull) || errors.Is(err, context.Canceled) {
+		if errors.Is(err, queue.ErrFull) || errors.Is(err, context.Canceled) || errors.Is(err, errDiskFull) {
 			return true, "", false, err
 		}
 		var oversized fileTooLargeError
@@ -498,8 +500,8 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 		if downloadErr != nil {
 			return cachedAudio{}, downloadErr
 		}
+		defer a.downloader.clearSessions(results)
 		if len(results) == 1 && results[0].TooLarge {
-			a.downloader.clearSession(results[0].Session)
 			return cachedAudio{}, fileTooLargeError{Result: results[0], Limit: a.fileLimit()}
 		}
 		if len(results) != 1 || results[0].Error != "" || !regularFileExists(results[0].FilePath) {
@@ -507,13 +509,9 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 			if len(results) > 0 && results[0].Error != "" {
 				reason = results[0].Error
 			}
-			if len(results) > 0 {
-				a.downloader.clearSession(results[0].Session)
-			}
 			return cachedAudio{}, errors.New(reason)
 		}
 		result := results[0]
-		defer a.downloader.clearSession(result.Session)
 		info, statErr := os.Stat(result.FilePath)
 		if statErr != nil {
 			return cachedAudio{}, statErr
@@ -601,10 +599,11 @@ func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAud
 }
 
 func invalidCachedFileError(err error) bool {
-	if err == nil {
+	apiErr, ok := telegram.APIError(err)
+	if !ok || apiErr.Code != http.StatusBadRequest {
 		return false
 	}
-	message := strings.ToLower(err.Error())
+	message := strings.ToLower(apiErr.Message)
 	return strings.Contains(message, "wrong file identifier") || strings.Contains(message, "file_id") || strings.Contains(message, "file reference")
 }
 
@@ -847,14 +846,7 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 			return report, err
 		}
 	}
-	var results []downloadResult
 	var uncached []pendingURL
-	sessions := make(map[string]struct{})
-	defer func() {
-		for session := range sessions {
-			a.downloader.clearSession(session)
-		}
-	}()
 	for i, rawURL := range pending.Batch {
 		if err := ctx.Err(); err != nil {
 			return report, err
@@ -880,17 +872,11 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 		}
 		uncached = append(uncached, item)
 	}
-	downloaded, releaseDisk, downloadErr := a.downloadConcurrent(ctx, uncached, format, quality, func(position int) { reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position))) })
-	defer releaseDisk()
-	for _, result := range downloaded {
-		if result.Session != "" {
-			sessions[result.Session] = struct{}{}
-		}
-	}
-	if downloadErr != nil {
+	results, downloadErr := a.downloadConcurrent(ctx, uncached, format, quality, func(position int) { reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position))) })
+	defer a.downloader.clearSessions(results)
+	if downloadErr != nil && len(results) == 0 {
 		return report, downloadErr
 	}
-	results = append(results, downloaded...)
 	for _, result := range results {
 		if result.Error != "" && !result.TooLarge {
 			a.checkDownloadCookieFailure(result.Error, sourceHost(result.URL))
@@ -904,16 +890,23 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 			if queueErr != nil {
 				return report, queueErr
 			}
-			delivered, err := a.sendZIPArchives(chatID, results, format, lang, nil, reporter)
+			delivered, err := a.sendZIPArchives(ctx, chatID, results, format, lang, nil, reporter)
 			report.add(delivered)
 			releaseArchive()
-			return report, err
+			return report, firstError(err, downloadErr)
 		}
 		reporter.stage(locale.Text("stage_prepare", lang))
-		report.add(a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter))
+		sent, err := a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter)
+		report.add(sent)
+		if err != nil {
+			return report, err
+		}
 		if report.Interrupted {
 			return report, ctx.Err()
 		}
+	}
+	if downloadErr != nil {
+		return report, downloadErr
 	}
 	summary := locale.Text("all_sent_summary", lang, "sent", strconv.Itoa(report.Delivered), "total", strconv.Itoa(report.Delivered+report.Failed))
 	if report.Failed > 0 {
@@ -943,12 +936,15 @@ func (a *app) sendBatchCached(ctx context.Context, chatID int64, item pendingURL
 	if a.store == nil {
 		return false, false, nil
 	}
-	keys := []string{}
-	if source := sourceCacheKey(item.Preview.Extractor, item.Preview.SourceID, format, quality); source != "" {
-		keys = append(keys, source)
-	}
-	keys = append(keys, generalCacheKey(item.URL, format, quality))
+	keys := slices.Compact([]string{
+		sourceCacheKey(item.Preview.Extractor, item.Preview.SourceID, format, quality),
+		downloadIdentity(item.URL, format, quality),
+		generalCacheKey(item.URL, format, quality),
+	})
 	for _, key := range keys {
+		if key == "" {
+			continue
+		}
 		entry, ok := a.store.cachedAudio(ctx, key, a.cfg.CacheTTL)
 		if !ok {
 			continue

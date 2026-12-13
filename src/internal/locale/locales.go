@@ -425,12 +425,12 @@ var texts = map[string]map[string]string{
 		"en": "<b>waiting for free disk space on the server…</b>\ntracks: <b>{start}–{end}</b> of {total}\nthe download continues by itself once other downloads free up space.",
 	},
 	"disk_busy": {
-		"ru": "на сервере сейчас мало свободного места, поэтому загрузка не началась. попробуй ещё раз через 10–15 минут.",
-		"en": "the server is short of free disk space right now, so the download did not start. try again in 10–15 minutes.",
+		"ru": "на сервере не хватает свободного места для загрузки. попробуй позже.",
+		"en": "the server does not have enough free disk space for this download. try again later.",
 	},
 	"disk_busy_partial": {
-		"ru": "на сервере закончилось свободное место, поэтому загрузка остановлена. отправлено треков: {sent}. остальные можно скачать через 10–15 минут, выбрав диапазон заново.",
-		"en": "the server ran short of free disk space, so the download stopped. tracks sent: {sent}. the rest can be downloaded in 10–15 minutes by choosing the range again.",
+		"ru": "на сервере не хватает свободного места. отправлено треков: {sent}. попробуй скачать остальные позже.",
+		"en": "the server ran short of free disk space. tracks sent: {sent}. try downloading the rest later.",
 	},
 	"selection_estimate": {
 		"ru": "≈ {size} в {format} за {count} треков.",

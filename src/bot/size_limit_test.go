@@ -312,7 +312,7 @@ func TestPlaylistReservesDiskOnlyForSnapshotTracksThatMayFit(t *testing.T) {
 	h.app.disk = newDiskBudget(func() (int64, error) { return 64 << 20, nil }, 0)
 	h.app.disk.timeout = 0
 	var calls int
-	report, err := h.app.downloadPlaylistBatches(context.Background(), p, "flac", "best", "en", nil, 3, func(_ playlistPart, results []downloadResult) (deliveryReport, error) {
+	report, err := h.app.downloadPlaylistBatches(context.Background(), p, "flac", "best", "en", nil, 3, func(_ context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
 		calls++
 		if len(results) != 3 || !results[0].TooLarge || results[0].Position != 1 || results[1].Cached == nil || results[2].Error == "" {
 			t.Fatalf("unexpected results: %+v", results)
