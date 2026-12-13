@@ -74,13 +74,13 @@ func TestInlineCandidateIsBoundToUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := service.takeCandidate(id, 11); ok {
+	if _, ok := service.takeCandidate(id, 11, 1); ok {
 		t.Fatal("another user consumed an inline result")
 	}
-	if candidate, ok := service.takeCandidate(id, 10); !ok || candidate.URL == "" {
+	if candidate, ok := service.takeCandidate(id, 10, 1); !ok || candidate.URL == "" {
 		t.Fatalf("owner could not consume inline result: %#v, %v", candidate, ok)
 	}
-	if _, ok := service.takeCandidate(id, 10); ok {
+	if _, ok := service.takeCandidate(id, 10, 1); ok {
 		t.Fatal("inline result was consumed twice")
 	}
 }
@@ -88,7 +88,7 @@ func TestInlineCandidateIsBoundToUser(t *testing.T) {
 func TestExpiredInlineCandidateIsRejected(t *testing.T) {
 	service := newTestInlineService()
 	service.candidates["expired"] = inlineCandidate{UserID: 10, ExpiresAt: time.Now().Add(-time.Second)}
-	if _, ok := service.takeCandidate("expired", 10); ok {
+	if _, ok := service.takeCandidate("expired", 10, 1); ok {
 		t.Fatal("expired inline result was accepted")
 	}
 }
@@ -469,7 +469,7 @@ func chooseInline(t *testing.T, h *batchHarness, candidate inlineCandidate) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: resultID, From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"})
+	h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: resultID, From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"}, 1)
 }
 
 func TestChosenInlineResultBecomesAudio(t *testing.T) {
@@ -485,6 +485,7 @@ func TestChosenInlineResultBecomesAudio(t *testing.T) {
 			t.Fatalf("the loading message was replaced with text: %q", call.text)
 		}
 	}
+	checkTracks(t, h.state, 1, 0)
 	if h.count("sendAudio", calls) != 1 || len(edits) != 1 {
 		t.Fatalf("calls = %#v", calls)
 	}
@@ -570,7 +571,7 @@ func TestChosenInlineResultReportsFailureInMessage(t *testing.T) {
 
 func TestExpiredChosenInlineResultClearsLoadingText(t *testing.T) {
 	h := newInlineHarness(t)
-	h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: "gone", From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"})
+	h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: "gone", From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"}, 1)
 	calls := h.snapshot()
 	if len(calls) != 1 || calls[0].method != "editMessageText" || calls[0].text != locale.Text("inline_expired", "en") {
 		t.Fatalf("calls = %#v", calls)

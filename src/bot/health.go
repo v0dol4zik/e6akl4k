@@ -121,7 +121,7 @@ func observabilityHandler(a *app) http.Handler {
 		for _, name := range snapshot.counterNames {
 			_, _ = fmt.Fprintf(w, "musicbot_counter_total{name=\"%s\"} %d\n", prometheusLabel(name), snapshot.counters[name])
 		}
-		_, _ = fmt.Fprint(w, "# HELP musicbot_cache_hit_ratio share of deliveries served from the Telegram file_id cache\n# TYPE musicbot_cache_hit_ratio gauge\n")
+		_, _ = fmt.Fprint(w, "# HELP musicbot_cache_hit_ratio share of confirmed track deliveries served from existing cache\n# TYPE musicbot_cache_hit_ratio gauge\n")
 		_, _ = fmt.Fprintf(w, "musicbot_cache_hit_ratio %.4f\n", snapshot.cacheHitRatio)
 		for _, stage := range snapshot.modeStages {
 			_, _ = fmt.Fprintf(w, "musicbot_media_stage_samples{stage=\"%s\",source=\"%s\",mode=\"%s\"} %d\nmusicbot_media_stage_success_ratio{stage=\"%s\",source=\"%s\",mode=\"%s\"} %.4f\nmusicbot_media_stage_p95_seconds{stage=\"%s\",source=\"%s\",mode=\"%s\"} %.6f\n",
@@ -210,10 +210,7 @@ func computeMetricsSnapshot(ctx context.Context, state *store, since time.Time) 
 	if err != nil {
 		return metricsSnapshot{}, err
 	}
-	counters, err := state.counters(ctx)
-	if err != nil {
-		return metricsSnapshot{}, err
-	}
+	counters := stats.counters
 	samples, err := state.mediaStageSamples(ctx, since)
 	if err != nil {
 		return metricsSnapshot{}, err
@@ -226,9 +223,7 @@ func computeMetricsSnapshot(ctx context.Context, state *store, since time.Time) 
 	snapshot.stages = aggregateStagePerformance(samples, false)
 	snapshot.modeStages = aggregateMediaPerformance(samples, true, false)
 	snapshot.variantStages = aggregateStagePerformance(samples, true)
-	if deliveries := stats.CacheHits + stats.DownloadsOK + stats.DownloadsPartial + stats.DownloadsFailed; deliveries > 0 {
-		snapshot.cacheHitRatio = float64(stats.CacheHits) / float64(deliveries)
-	}
+	snapshot.cacheHitRatio = stats.cacheHitRatio()
 	return snapshot, nil
 }
 

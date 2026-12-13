@@ -78,6 +78,8 @@ func TestMetricsExportsCacheAndStageSeries(t *testing.T) {
 	}
 	state.increment(ctx, "downloads_ok")
 	state.increment(ctx, "custom_counter")
+	state.recordTracks(nil, 3, true)
+	state.recordTracks(nil, 1, false)
 	now := time.Now()
 	for _, elapsed := range []int64{10, 20, 30, 40, 100} {
 		state.recordMediaStage(ctx, mediaStageSample{Stage: "source_download", Source: "youtube", ElapsedMS: elapsed, SizeBytes: 1000, OK: elapsed != 100, CreatedAt: now})

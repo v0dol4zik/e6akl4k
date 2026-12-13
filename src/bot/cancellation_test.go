@@ -53,7 +53,8 @@ func TestInlineMediaEditIsCancellable(t *testing.T) {
 				}
 				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"edit stopped"}`)
 			})}
-			h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: id, From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"})
+			h.app.handleChosenInlineResult(&tgbotapi.ChosenInlineResult{ResultID: id, From: &tgbotapi.User{ID: 10}, InlineMessageID: "inline-message"}, 1)
+			checkTracks(t, h.state, 0, 0)
 			var cancelledEdits int
 			for _, call := range h.snapshot() {
 				if call.method == "editMessageText" && strings.Contains(call.text, locale.Text("inline_cancelled", "en")) {
@@ -371,6 +372,11 @@ func TestCancelRacingWithConfirmedDelivery(t *testing.T) {
 			late.ID = "completed"
 			h.app.handleCallback(late)
 			calls := checkDownloadOutcome(t, h, "delivered", 1)
+			if source == "cached" {
+				checkTracks(t, h.state, 1, 1)
+			} else {
+				checkTracks(t, h.state, 1, 0)
+			}
 			if h.count("sendAudio", calls) != 1 || (source == "fresh" && !h.hasText(calls, "done! sent: 1/1 tracks.")) {
 				t.Errorf("confirmed delivery lost its normal success feedback: %+v", calls)
 			}
@@ -555,6 +561,11 @@ func TestBatchCancelAtLastConfirmation(t *testing.T) {
 			}
 			h.app.startDownload(10, 10, key, "mp3", "320", "en", nil)
 			calls := checkDownloadOutcome(t, h, "delivered", 2)
+			if tc.mode == "zip" {
+				checkTracks(t, h.state, 2, 0)
+			} else {
+				checkTracks(t, h.state, 2, 2)
+			}
 			if !h.hasText(calls, tc.summary) {
 				t.Errorf("missing normal delivery summary %q", tc.summary)
 			}
@@ -593,6 +604,7 @@ func TestCancellationStopsRemainingAlbumFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkTracks(t, h.state, 1, 0)
 	if groups != 1 || individual != 1 || report.Delivered != 1 {
 		t.Fatalf("groups=%d individual=%d delivered=%d; want one accepted fallback and no further sends", groups, individual, report.Delivered)
 	}
@@ -605,9 +617,14 @@ func TestMultipartAlbumDelivery(t *testing.T) {
 		transportErr          error
 		cancel                bool
 		individual, delivered int
+		unmeasured            int
 	}{
 		{name: "fallback", body: rejection, individual: 2, delivered: 2},
-		{name: "success", body: `{"ok":true,"result":[{"message_id":1},{"message_id":2}]}`, delivered: 2},
+		{name: "success", body: `{"ok":true,"result":[{"message_id":1,"audio":{"file_id":"a"}},{"message_id":2,"audio":{"file_id":"a"}}]}`, delivered: 2},
+		{name: "partial", body: `{"ok":true,"result":[{"message_id":1,"audio":{"file_id":"a"}}]}`, delivered: 1},
+		{name: "missing audio", body: `{"ok":true,"result":[{"message_id":1},null]}`, delivered: 2, unmeasured: 2},
+		{name: "duplicate and excess", body: `{"ok":true,"result":[{"message_id":1,"audio":{"file_id":"a"}},{"message_id":1,"audio":{"file_id":"a"}},{"message_id":3,"audio":{"file_id":"b"}}]}`, delivered: 2, unmeasured: 1},
+		{name: "malformed", body: `{"ok":true,"result":[42]}`},
 		{name: "timeout", transportErr: context.DeadlineExceeded},
 		{name: "connection lost", transportErr: io.ErrUnexpectedEOF},
 		{name: "incomplete", body: `{"error_code":400}`},
@@ -649,6 +666,7 @@ func TestMultipartAlbumDelivery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkTracks(t, h.state, tc.delivered-tc.unmeasured, 0)
 			if groups != 1 || individual != tc.individual || report.Delivered != tc.delivered || report.Failed != 2-tc.delivered || report.Interrupted != tc.cancel {
 				t.Fatalf("groups=%d individual=%d report=%+v", groups, individual, report)
 			}

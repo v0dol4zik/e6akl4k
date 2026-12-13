@@ -82,12 +82,14 @@ func (a *app) handleInlineQuery(query *tgbotapi.InlineQuery) {
 	results := make([]interface{}, 0, len(candidates))
 	for _, candidate := range candidates {
 		candidate.UserID = query.From.ID
+		fileID := a.inline.cachedFileID(candidate.CacheKey)
+		candidate.readyAudio = fileID != ""
 		resultID, err := a.inline.storeCandidate(candidate)
 		if err != nil {
 			log.Printf("Сохранить inline-результат: %v", err)
 			continue
 		}
-		results = append(results, inlineResult(resultID, candidate, a.inline.cachedFileID(candidate.CacheKey), lang))
+		results = append(results, inlineResult(resultID, candidate, fileID, lang))
 	}
 	a.answerInline(query.ID, results, locale.Text(hint, lang))
 }
@@ -247,12 +249,12 @@ func (a *app) inlineLang(user *tgbotapi.User) string {
 	return a.observeLanguage(user, false, false)
 }
 
-func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {
+func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, updateID int) {
 	if chosen == nil || chosen.From == nil || a.inline == nil {
 		return
 	}
 	lang := a.inlineLang(chosen.From)
-	candidate, ok := a.inline.takeCandidate(chosen.ResultID, chosen.From.ID)
+	candidate, ok := a.inline.takeCandidate(chosen.ResultID, chosen.From.ID, updateID)
 	if !ok {
 		// The results were shown before a restart or too long ago; the loading text must not stay.
 		if chosen.InlineMessageID != "" {
@@ -260,17 +262,20 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {
 		}
 		return
 	}
-	fileID := a.inline.cachedFileID(candidate.CacheKey)
-	if chosen.InlineMessageID == "" {
-		// A cached track went out as audio right away. A loading message always has a cancel
-		// button, so it arrives without an ID only when inline feedback is off in BotFather.
-		if fileID == "" {
-			log.Printf("Inline-результат %s пришёл без inline_message_id: включи inline feedback в BotFather", chosen.ResultID)
-		} else if a.store != nil {
+	// Chosen feedback confirms the sent result, not a query preview. A ready
+	// audio has no keyboard; an article still needs a successful media edit.
+	if candidate.readyAudio {
+		a.store.recordTracks(nil, 1, true)
+		if a.store != nil {
 			a.store.increment(a.ctx, "cache_hits")
 		}
 		return
 	}
+	if chosen.InlineMessageID == "" {
+		log.Printf("Inline-результат %s пришёл без inline_message_id: включи inline feedback в BotFather", chosen.ResultID)
+		return
+	}
+	fileID := a.inline.cachedFileID(candidate.CacheKey)
 	userID, messageID := chosen.From.ID, chosen.InlineMessageID
 	if fileID == "" {
 		if !a.beginUserDownload(userID) {
@@ -288,7 +293,7 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {
 		if a.store != nil {
 			a.store.increment(a.ctx, "cache_hits")
 		}
-		if err := a.editInlineAudio(ctx, messageID, fileID); err != nil && !a.showInlineCancellation(err, messageID, candidate, lang) {
+		if err := a.editInlineAudio(ctx, messageID, fileID, true); err != nil && !a.showInlineCancellation(err, messageID, candidate, lang) {
 			log.Printf("Заменить inline-сообщение на аудио: %v", err)
 			a.editInlineText(messageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(err.Error())), candidate))
 		}
@@ -343,7 +348,7 @@ func (a *app) downloadInline(ctx context.Context, userID int64, messageID string
 			log.Printf("Сохранить inline file_id: %v", err)
 		}
 	}
-	if err := a.editInlineAudio(ctx, messageID, entry.FileID); err != nil {
+	if err := a.editInlineAudio(ctx, messageID, entry.FileID, !entry.staged); err != nil {
 		if a.showInlineCancellation(err, messageID, candidate, lang) {
 			return
 		}
@@ -379,12 +384,15 @@ func (a *app) showInlineCancellation(err error, messageID string, candidate inli
 
 // editInlineAudio turns an inline message into a cached audio. The file keeps the title,
 // performer and duration it was uploaded with, so no caption repeats them.
-func (a *app) editInlineAudio(ctx context.Context, inlineMessageID, fileID string) error {
+func (a *app) editInlineAudio(ctx context.Context, inlineMessageID, fileID string, cached bool) error {
 	edit := tgbotapi.EditMessageMediaConfig{
 		BaseEdit: tgbotapi.BaseEdit{InlineMessageID: inlineMessageID, ReplyMarkup: emptyInlineKeyboard()},
 		Media:    tgbotapi.NewInputMediaAudio(tgbotapi.FileID(fileID)),
 	}
-	_, err := telegram.RequestContext(ctx, a.bot, edit)
+	response, err := telegram.RequestContext(ctx, a.bot, edit)
+	if err == nil && response != nil && response.Ok && string(response.Result) == "true" {
+		a.store.recordTracks(nil, 1, cached)
+	}
 	return err
 }
 

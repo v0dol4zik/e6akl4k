@@ -21,6 +21,7 @@ import (
 )
 
 type cachedAudio struct {
+	staged    bool // transient: uploaded by this flight, not a pre-existing hit
 	Key       string
 	FileID    string
 	Title     string
@@ -47,6 +48,9 @@ type historyItem struct {
 }
 
 type statsSnapshot struct {
+	counters         map[string]int64
+	DeliveredTracks  int64
+	CachedDeliveries int64
 	StartedAt        time.Time
 	DownloadsOK      int64
 	DownloadsPartial int64
@@ -574,6 +578,59 @@ ORDER BY f.updated_at DESC LIMIT 8`, fingerprint, format, quality, suffix, suffi
 	return candidates
 }
 
+func (stats statsSnapshot) cacheHitRatio() float64 {
+	if stats.DeliveredTracks == 0 {
+		return 0
+	}
+	return float64(stats.CachedDeliveries) / float64(stats.DeliveredTracks)
+}
+
+// A cancelled request can still have a positive Telegram response. Never
+// retry media for a metrics failure, or sacrifice its recovery checkpoint.
+func (s *store) recordTracks(r *deliveryReceipt, count int, cached bool) {
+	if s == nil {
+		return
+	}
+	if count > 0 {
+		if err := s.saveTrackCounts(r, count, cached); err == nil {
+			return
+		} else {
+			log.Printf("Сохранить статистику выдачи треков: %v", err)
+		}
+	}
+	if r != nil {
+		if err := r.saveLocked(); err != nil {
+			log.Printf("Сохранить подтверждение доставки %d: %v", r.id, err)
+			r.failed = true
+		}
+	}
+}
+
+func (s *store) saveTrackCounts(r *deliveryReceipt, count int, cached bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if r != nil {
+		if err := r.write(ctx, tx); err != nil {
+			return err
+		}
+	}
+	hits := 0
+	if cached {
+		hits = count
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO counters(name,value) VALUES
+ ('delivered_tracks',?), ('delivered_tracks_cached',?)
+ ON CONFLICT(name) DO UPDATE SET value=value+excluded.value`, count, hits); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *store) increment(ctx context.Context, name string) {
 	s.incrementBy(ctx, name, 1)
 }
@@ -634,47 +691,30 @@ func (s *store) stats(ctx context.Context) (statsSnapshot, error) {
 		_, _ = fmt.Sscan(started, &unix)
 		snapshot.StartedAt = time.Unix(unix, 0)
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name,value FROM counters`)
+	counters, err := s.counters(ctx)
 	if err != nil {
 		return snapshot, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var name string
-		var value int64
-		if err := rows.Scan(&name, &value); err != nil {
-			return snapshot, err
-		}
-		switch name {
-		case "downloads_ok":
-			snapshot.DownloadsOK = value
-		case "downloads_partial":
-			snapshot.DownloadsPartial = value
-		case "downloads_failed":
-			snapshot.DownloadsFailed = value
-		case "cache_hits":
-			snapshot.CacheHits = value
-		case "searches":
-			snapshot.Searches = value
-		case "rate_limited":
-			snapshot.RateLimited = value
-		case "queue_rejected":
-			snapshot.QueueRejected = value
-		case "youtube_cookie_errors":
-			snapshot.CookieErrors = value
-		case "downloads_cancelled":
-			snapshot.Cancelled = value
-		case "downloads_too_large":
-			snapshot.TooLarge = value
-		}
-	}
+	snapshot.counters = counters
+	snapshot.DeliveredTracks = counters["delivered_tracks"]
+	snapshot.CachedDeliveries = counters["delivered_tracks_cached"]
+	snapshot.DownloadsOK = counters["downloads_ok"]
+	snapshot.DownloadsPartial = counters["downloads_partial"]
+	snapshot.DownloadsFailed = counters["downloads_failed"]
+	snapshot.CacheHits = counters["cache_hits"]
+	snapshot.Searches = counters["searches"]
+	snapshot.RateLimited = counters["rate_limited"]
+	snapshot.QueueRejected = counters["queue_rejected"]
+	snapshot.CookieErrors = counters["youtube_cookie_errors"]
+	snapshot.Cancelled = counters["downloads_cancelled"]
+	snapshot.TooLarge = counters["downloads_too_large"]
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM users`).Scan(&snapshot.UniqueUsers); err != nil {
 		return snapshot, err
 	}
 	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM audio_cache`).Scan(&snapshot.CachedTracks); err != nil {
 		return snapshot, err
 	}
-	return snapshot, rows.Err()
+	return snapshot, nil
 }
 
 // runCleanup keeps retention active on installations that run without restarts.

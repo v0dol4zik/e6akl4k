@@ -263,6 +263,16 @@ scrape_configs:
       - targets: ["127.0.0.1:8080"]
 ```
 
+`musicbot_cache_hit_ratio` is `delivered_tracks_cached / delivered_tracks` (zero before the first delivery). Both SQLite counters start with the first confirmed delivery after upgrading to track-based accounting. `/stats` and `/perf` show the same cumulative counts; the `/perf` time window applies to stage samples, not this ratio. Legacy `cache_hits` (`musicbot_cache_hits_total`) and `downloads_*` remain available but mix cache events and request outcomes, so they are not backfilled into the new sample.
+
+Count each delivered track position, including repeats and history replays. Audio and document sends require a positive message ID and the corresponding media file ID. Albums count distinct confirmed audio messages up to the number submitted. Each confirmed ZIP document counts the audio positions actually packed into that part as fresh deliveries, not the requested length or the number of archive entries. Failed, skipped and non-audio entries do not count.
+
+Only existing cached results count as hits. Uploading to the cache channel is preparation, not delivery. All recipients sharing a fresh preparation count as fresh on successful delivery, even when Telegram sends by `file_id`. A preparation that finds an existing entry, or a later independent cache lookup, counts as a hit on delivery.
+
+Inline previews never count. Ready audio counts as cached on each distinct chosen-result update from the original user while the personal candidate is available, even if the cache changes. Update IDs are remembered only with that candidate. Loading articles are single-use: only a successful audio edit (`true`) counts, using the edited track's provenance. Missing or sampled-out feedback, other users' selections, expired (10 minutes), evicted or consumed candidates, and restarts can leave deliveries unobserved. Restart also drops the candidate needed to count a replay.
+
+When a recovery receipt exists, its confirmation and both counters normally commit together. Counter failures are logged and the receipt is saved independently without resending media. A crash after Telegram accepts the send but before the SQLite commit can lose the observation; a failed metrics write can also leave a confirmed delivery uncounted. Replaying a saved position does not backfill or count it again.
+
 ## Updating external tools
 
 The Dockerfile pins `yt-dlp` and Deno through build arguments and verifies

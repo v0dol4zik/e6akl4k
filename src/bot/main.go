@@ -229,7 +229,7 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 	case update.InlineQuery != nil:
 		a.handleInlineQuery(update.InlineQuery)
 	case update.ChosenInlineResult != nil:
-		a.handleChosenInlineResult(update.ChosenInlineResult)
+		a.handleChosenInlineResult(update.ChosenInlineResult, update.UpdateID)
 	case update.CallbackQuery != nil:
 		a.handleCallback(update.CallbackQuery)
 	case update.Message != nil:
@@ -766,7 +766,6 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}, reporter); handled {
 			switch {
 			case delivered != nil:
-				receiptFrom(downloadCtx).confirm(1)
 				setDeliveredTrack(delivered.Key, delivered.Title, delivered.Artist)
 				historyStatus = "delivered"
 			case tooLarge:
@@ -1277,7 +1276,8 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 		a.sendText(chatID, locale.Text("history_expired", lang), "HTML", nil)
 		return
 	}
-	if err := a.sendCachedAudio(a.ctx, chatID, entry, lang); err != nil {
+	confirmed, err := a.sendCachedAudio(a.ctx, chatID, entry, lang)
+	if err != nil {
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(a.ctx, item.CacheKey)
 			a.sendText(chatID, locale.Text("history_expired", lang), "HTML", nil)
@@ -1287,10 +1287,11 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 		return
 	}
-	if receipt := a.receiptFor(userID); receipt != nil {
+	receipt := a.receiptFor(userID)
+	if receipt != nil {
 		receipt.Pending = pendingURL{UserID: userID, ChatID: chatID}
-		receipt.confirm(1)
 	}
+	a.confirmMedia(receipt, confirmed, true, 1)
 	a.store.increment(a.ctx, "cache_hits")
 }
 
@@ -1498,7 +1499,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 				a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 				continue
 			}
-			receiptFrom(ctx).confirm(item.result.Position)
+			a.confirmMedia(receiptFrom(ctx), confirmedDocument(message), false, item.result.Position)
 			a.cacheDeliveredAudio(item.result, format, item.size, message)
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 			report.Delivered++
@@ -1549,11 +1550,15 @@ groups:
 		progress.cancel()
 		logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, batchSize, sendErr == nil, "mode", "multipart", "format", format)
 		if sendErr == nil {
-			var confirmed []int
+			var confirmed []confirmedPosition
+			seen := make(map[int]bool)
 			for i := range min(len(delivered), len(batch)) {
-				confirmed = append(confirmed, batch[i].result.Position)
+				m := delivered[i]
+				measured := confirmedAudio(m) && !seen[m.MessageID]
+				seen[m.MessageID] = true
+				confirmed = append(confirmed, confirmedPosition{batch[i].result.Position, measured})
 			}
-			receiptFrom(ctx).confirm(confirmed...)
+			a.confirmPositions(receiptFrom(ctx), confirmed, false)
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 		}
 		if sendErr != nil {
@@ -1587,7 +1592,7 @@ groups:
 					a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 					continue
 				}
-				receiptFrom(ctx).confirm(item.result.Position)
+				a.confirmMedia(receiptFrom(ctx), confirmedAudio(message), false, item.result.Position)
 				a.cacheDeliveredAudio(item.result, format, item.size, message)
 				mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 				report.Delivered++
@@ -1799,7 +1804,7 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 		document.Caption = locale.Text("zip_caption", lang, "count", strconv.Itoa(len(chunk)), "size", humanSize(info.Size(), lang), "fmt", strings.ToUpper(format), "skipped", skippedLine+partLine)
 		document.ParseMode = "HTML"
 		uploadStarted := time.Now()
-		_, err = telegram.SendContext(progress.ctx, a.bot, document)
+		message, err := telegram.SendContext(progress.ctx, a.bot, document)
 		progress.cancel()
 		logMediaStageContext(ctx, "telegram_upload", "telegram", uploadStarted, info.Size(), err == nil, "mode", "zip", "format", format)
 		_ = os.Remove(zipPath)
@@ -1811,11 +1816,12 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
 		}
-		var positions []int
+		var positions []confirmedPosition
 		for _, track := range chunk {
-			positions = append(positions, track.Position)
+			audio := audioExtensions[strings.ToLower(filepath.Ext(track.FilePath))]
+			positions = append(positions, confirmedPosition{track.Position, audio && confirmedDocument(message)})
 		}
-		receiptFrom(ctx).confirm(positions...)
+		a.confirmPositions(receiptFrom(ctx), positions, false)
 		delivered += len(chunk)
 		mediaOperationFromContext(ctx).delivered(ctx)
 	}

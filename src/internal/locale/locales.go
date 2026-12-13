@@ -168,7 +168,7 @@ var texts = map[string]map[string]string{
 	"admin_perf_title":      {"ru": "<b>производительность · {window}</b>", "en": "<b>performance · {window}</b>"},
 	"admin_more_stages":     {"ru": "… ещё этапов: {count}", "en": "… {count} more stages"},
 	"admin_dropped_samples": {"ru": "потеряно samples: {count}", "en": "dropped samples: {count}"},
-	"admin_perf_summary":    {"ru": "cache hits: {hits} ({ratio}%) · remote URL: {remote_ok}/{remote_total}", "en": "cache hits: {hits} ({ratio}%) · remote URL: {remote_ok}/{remote_total}"},
+	"admin_perf_summary":    {"ru": "треки из кэша за всё время: {hits}/{total} ({ratio}%) · remote URL: {remote_ok}/{remote_total}", "en": "cached tracks delivered overall: {hits}/{total} ({ratio}%) · remote URL: {remote_ok}/{remote_total}"},
 	"admin_role_owner":      {"ru": "владелец", "en": "owner"},
 	"admin_role_admin":      {"ru": "администратор", "en": "administrator"},
 	"admin_role_user":       {"ru": "пользователь", "en": "user"},
@@ -572,8 +572,8 @@ var texts = map[string]map[string]string{
 		"en": "error while creating the archive: <code>{error}</code>",
 	},
 	"admin_stats": {
-		"ru": "<b>статистика</b>\nпользователи: {users}\nтреки в кэше: {cached}\nуспешно доставлено: {ok}\nчастично: {partial}\nошибки: {failed}\nотменено: {cancelled}\nне влезло в лимит Telegram: {too_large}\nошибки cookies: {cookies}\nпопадания в кэш: {hits}\nпоиски: {searches}\nограничено rate limit: {limited}\nотклонено очередью: {rejected}",
-		"en": "<b>statistics</b>\nusers: {users}\ndelivered successfully: {ok}\npartially delivered: {partial}\ncached tracks: {cached}\nfailed: {failed}\ncancelled: {cancelled}\nover the Telegram limit: {too_large}\ncookie errors: {cookies}\ncache hits: {hits}\nsearches: {searches}\nrate limited: {limited}\nrejected by queue: {rejected}",
+		"ru": "<b>статистика</b>\nпользователи: {users}\nтреки в кэше: {cached}\nуспешно доставлено: {ok}\nчастично: {partial}\nошибки: {failed}\nотменено: {cancelled}\nне влезло в лимит Telegram: {too_large}\nошибки cookies: {cookies}\nвыдано треков из кэша: {hits}/{total}\nпоиски: {searches}\nограничено rate limit: {limited}\nотклонено очередью: {rejected}",
+		"en": "<b>statistics</b>\nusers: {users}\ndelivered successfully: {ok}\npartially delivered: {partial}\ncached tracks: {cached}\nfailed: {failed}\ncancelled: {cancelled}\nover the Telegram limit: {too_large}\ncookie errors: {cookies}\ncached tracks delivered: {hits}/{total}\nsearches: {searches}\nrate limited: {limited}\nrejected by queue: {rejected}",
 	},
 	"admin_status": {
 		"ru": "<b>бот работает</b>\nзагрузки: {downloads_active}/{downloads_capacity}, в очереди {downloads_waiting}\nпоиск: {lookups_active}/{lookups_capacity}, в очереди {lookups_waiting}\nархивация: {archives_active}/{archives_capacity}, в очереди {archives_waiting}\nактивных пользователей: {active_users}",

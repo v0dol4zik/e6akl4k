@@ -80,6 +80,11 @@ func TestDeliveryRecovery(t *testing.T) {
 			}
 			success := a.handleUpdate(u)
 			h.onSendAudio = nil
+			if tc.before || tc.cacheUpload {
+				checkTracks(t, s, 0, 0)
+			} else {
+				checkTracks(t, s, 1, 1)
+			}
 			if success != (!tc.before && !tc.partial && !tc.cacheUpload) {
 				t.Fatalf("unexpected result %t", success)
 			}
@@ -135,6 +140,11 @@ func TestDeliveryRecovery(t *testing.T) {
 				}
 			} else if tc.partial {
 				want = 2
+			}
+			if !tc.cacheUpload {
+				checkTracks(t, s, want, want)
+			} else if stats, err := s.stats(ctx); err != nil || stats.DeliveredTracks != 1 {
+				t.Fatalf("after cache upload recovery: %+v %v", stats, err)
 			}
 			if tc.partial {
 				var ids []string

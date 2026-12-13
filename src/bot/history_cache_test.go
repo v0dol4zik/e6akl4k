@@ -64,6 +64,11 @@ func TestSingleTrackHistoryMetadata(t *testing.T) {
 				a.handleMessage(batchMessage(link))
 			}
 			calls := checkDownloadOutcome(t, h, "delivered", 1)
+			if tc.channel != 0 || tc.name == "fresh" {
+				checkTracks(t, h.state, 1, 0)
+			} else {
+				checkTracks(t, h.state, 1, 1)
+			}
 			if tc.channel != 0 && h.count("sendAudio", calls) != 2 {
 				t.Errorf("expected cache upload and delivery: %+v", calls)
 			}
@@ -115,6 +120,7 @@ func TestCacheChannelFailureHistory(t *testing.T) {
 				t.Fatalf("unexpected receipt: %+v", receipt)
 			}
 			calls := checkDownloadOutcome(t, h, "failed", 0)
+			checkTracks(t, h.state, 0, 0)
 			var reason string
 			if err := h.state.db.QueryRow(`SELECT error FROM download_history`).Scan(&reason); err != nil || reason == "" || strings.Contains(reason, "MARKER") {
 				t.Errorf("history error=%q err=%v", reason, err)
