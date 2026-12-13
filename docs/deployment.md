@@ -67,6 +67,17 @@ cd /path/to/e6akl4k
 Without an argument, `deploy.sh` gives each local build a fresh tag, even for
 repeated builds of the same commit. In a Git checkout, the tag includes the
 revision and marks staged, unstaged, and non-ignored untracked changes as dirty.
+The local build embeds this same revision (including `-dirty`) and the commit
+date in the binary. Status and error reports display them, for example
+`123456789abc-dirty (2026-03-19)`. Run `musicbot --version` to inspect the
+binary without starting the bot or loading `.env`. The unique suffix of the
+image tag is not part of the revision.
+
+`git archive` supplies its own short revision and date. A plain source copy
+without metadata reports `dev`. For a manual `docker build` from a checkout,
+pass both `--build-arg BUILD_COMMIT=<hash>[-dirty]` and
+`--build-arg BUILD_DATE=YYYY-MM-DD`; `.git` stays outside the build context.
+
 To deploy a prebuilt image, pass its exact tag:
 
 ```bash

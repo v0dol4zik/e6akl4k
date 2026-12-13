@@ -4,7 +4,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY src/ ./src/
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/musicbot ./src/bot
+COPY build-bot.sh ./
+ARG BUILD_COMMIT
+ARG BUILD_DATE
+RUN bash build-bot.sh /out/musicbot
 
 FROM debian:bookworm-slim
 

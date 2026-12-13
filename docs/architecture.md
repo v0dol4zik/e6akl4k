@@ -55,7 +55,7 @@ Application files are relative to `src/bot/` in the table below; shared modules 
 | `error_report_actions.go` | Administrator buttons under a report: retry, fixed-and-notify, and a developer copy. |
 | `error_digest.go` | Silent periodic digest of expected errors. |
 | `status_monitor.go`, `cookie_check.go` | Pinned status, component alerts, and serialized authentication/full-media cookie checks with atomic file-bound results. |
-| `buildinfo.go` | Bot commit stamped by `git archive` and the cached `yt-dlp` version. |
+| `buildinfo.go` | Bot revision from Docker build arguments, `git archive` or native Go VCS metadata, and the cached `yt-dlp` version. |
 | `export.go` | `/export` and preview-button tracklists as "Artist - Title" lines or a `.txt` file. |
 | `export_sources.go` | Deezer and Yandex Music public API tracklists and single tracks of other streaming services. |
 | `tracklist.go` | Downloads of Deezer and Yandex Music collections and pasted "Artist - Title" lists: every selected track is searched on YouTube and its best match downloaded within the playlist batches. |

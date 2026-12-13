@@ -110,6 +110,7 @@ case "$1" in
       else . end)'
     ;;
   build)
+    printf '%s\n' "$@" > "$SIM/build-args"
     printf '%s\n' "$MUSICBOT_IMAGE" >> "$SIM/builds"
     count=$(wc -l < "$SIM/builds")
     printf -v id 'sha256:%064x' "$((10 + count))"
@@ -394,6 +395,19 @@ run rollback
 (( rc != 0 )) && [[ ! -s "$SIM/starts" ]] || fail 'accepted missing rollback state'
 grep -Fq 'Нет сохранённого' "$SIM/output" || fail 'missing rollback state was not reported'
 
+# An archive unpacked inside another repository must not inherit its revision.
+setup archive-build
+git -C "$SIM" init -q
+git -C "$SIM" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm parent --allow-empty
+run deploy
+(( rc == 0 )) && [[ $(<"$SIM/build-args") == $'build\n--pull' ]] || fail 'archive metadata would be overridden'
+
+expect_build_args() {
+  local version="$1" date expected
+  date=$(git -C "$project" show -s --format=%cs HEAD)
+  printf -v expected 'build\n--pull\n--build-arg\nBUILD_COMMIT=%s\n--build-arg\nBUILD_DATE=%s' "$version" "$date"
+  [[ $(<"$SIM/build-args") == "$expected" ]] || fail "incorrect metadata for $version"
+}
 setup build-tags
 printf '/.env\n/*cookies.txt\n/downloads/\n/cache/\n/backups/\n/.deploy/\n' > "$project/.gitignore"
 printf 'base\n' > "$project/source.txt"
@@ -405,6 +419,8 @@ run deploy
 seed_database "$db"
 first=$(tail -n 1 "$SIM/builds")
 first_id=$(docker image inspect "$first")
+revision=$(git -C "$project" rev-parse --short=12 HEAD)
+expect_build_args "$revision"
 [[ "$first" != *-dirty-* ]] || fail 'ignored files made a clean build dirty'
 run deploy
 (( rc == 0 )) || fail 'repeated local build failed'
@@ -416,13 +432,16 @@ git -C "$project" add source.txt
 run deploy
 (( rc == 0 )) || fail 'staged build failed'
 [[ $(tail -n 1 "$SIM/builds") == *-dirty-* ]] || fail 'staged change was tagged clean'
+expect_build_args "$revision-dirty"
 git -C "$project" reset -q -- source.txt
 run deploy
 (( rc == 0 )) && [[ $(tail -n 1 "$SIM/builds") == *-dirty-* ]] || fail 'unstaged change was tagged clean'
+expect_build_args "$revision-dirty"
 git -C "$project" checkout -- source.txt
 printf 'untracked\n' > "$project/new-source.txt"
 run deploy
 (( rc == 0 )) && [[ $(tail -n 1 "$SIM/builds") == *-dirty-* ]] || fail 'untracked source was tagged clean'
+expect_build_args "$revision-dirty"
 last=$(tail -n 1 "$SIM/builds")
 last_id=$(docker image inspect "$last")
 state_before=$(sudo cat "$state/images" 2>/dev/null || true)

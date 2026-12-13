@@ -52,7 +52,7 @@ jobs:
           if [[ -n "$unformatted" ]]; then printf 'Run gofmt on:\n%s\n' "$unformatted"; exit 1; fi
           go mod download
           go mod verify
-          CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/musicbot" ./src/bot
+          bash tests/build_version_test.sh
           go vet ./...
           git diff --exit-code -- go.mod go.sum
       - name: Test release toolchain
@@ -79,7 +79,7 @@ jobs:
         run: |
           for script in *.sh tests/*.sh; do bash -n "$script"; done
           # deploy-common.sh is sourced by both entry points.
-          shellcheck -x -S warning bootstrap.sh deploy.sh rollback.sh tests/*.sh
+          shellcheck -x -S warning bootstrap.sh build-bot.sh deploy.sh rollback.sh tests/*.sh
       - name: Check Python adapters without provider sessions
         working-directory: src/internal/extractors
         run: |
@@ -91,3 +91,10 @@ jobs:
         run: bash tests/deploy_test.sh
       - name: Compose configuration (no containers)
         run: bash tests/compose_lifecycle_test.sh
+      - name: Verify local build metadata in the Compose plan
+        run: |
+          docker buildx version
+          touch .env
+          docker compose -p fixture build --print --pull \
+            --build-arg BUILD_COMMIT=abcdef123456-dirty --build-arg BUILD_DATE=2026-03-19 |
+            jq -e '.target.music_bot.args | .BUILD_COMMIT == "abcdef123456-dirty" and .BUILD_DATE == "2026-03-19"'
