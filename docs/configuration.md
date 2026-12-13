@@ -69,6 +69,14 @@ The bot fixes YouTube playlist positions at preview time using a bounded snapsho
 
 The zero request delay and four concurrent fragments favor download latency. Increase `YTDLP_SLEEP_REQUESTS` or reduce fragment concurrency if a source starts throttling the server IP.
 
+When Telegram rejects the retry keyboard for a single-track cache request
+(queue full or insufficient disk space) with `429` and a positive `retry_after`,
+the bot waits at least that long without holding a download slot. It retries the
+keyboard once, not the download. The wait is in memory only: cancelling, using
+or evicting the choice, expiry and shutdown invalidate it. If the pause would
+outlast the choice or Telegram rate-limits the retry again, no further message
+is scheduled.
+
 ## Storage and operations
 
 | Variable | Default | Description |
