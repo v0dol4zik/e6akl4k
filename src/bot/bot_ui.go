@@ -171,23 +171,73 @@ func downloadCancelKeyboard(key, lang string) *tgbotapi.InlineKeyboardMarkup {
 	return &markup
 }
 
-// maxRangeButtons caps the range buttons of a playlist preview: a long playlist gets wider
-// ranges so that every track stays reachable.
+// maxRangeButtons caps the number of custom ranges on one page.
 const maxRangeButtons = 12
 
-// rangeKeyboard offers the ranges of a playlist preview, its tracklist and cover, and cancel.
 func rangeKeyboard(key string, count, limit int, lang string) *tgbotapi.InlineKeyboardMarkup {
-	rows := rangeRows(key, count, limit, lang)
-	rows = append(rows, exportRow(key, lang))
+	return rangePageKeyboard(key, count, limit, 1, lang, true)
+}
+
+// Page numbers and track positions are one-based. Only the keyboard changes
+// when paging, so the preview (including pasted tracklists) stays intact.
+func rangePageKeyboard(key string, count, limit, page int, lang string, withExport bool) *tgbotapi.InlineKeyboardMarkup {
+	if count < 0 || limit < 1 {
+		return nil
+	}
+	width := min(playlistRangeWidth(count), limit)
+	span := width * maxRangeButtons
+	pages := 1 + (count-1)/span
+	if page < 1 || page > pages {
+		return nil
+	}
+	var rows [][]tgbotapi.InlineKeyboardButton
+	if pages == 1 && count > 0 {
+		rows = rangeShortcuts(key, count, limit, lang)
+	}
+	first := 1 + (page-1)*span
+	var row []tgbotapi.InlineKeyboardButton
+	for offset := 0; offset < span && offset <= count-first; offset += width {
+		start := first + offset
+		end := start + min(width-1, count-start)
+		// On a single page the shortcuts already include these ranges.
+		if pages == 1 && start == 1 && (end == 10 || end == 25 || end == count) {
+			continue
+		}
+		label := locale.Text("btn_range_custom", lang, "start", strconv.Itoa(start), "end", strconv.Itoa(end))
+		row = append(row, tgbotapi.NewInlineKeyboardButtonData(label, "range:"+strconv.Itoa(start)+"-"+strconv.Itoa(end)+":"+key))
+		if len(row) == 2 {
+			rows = append(rows, row)
+			row = nil
+		}
+	}
+	if len(row) > 0 {
+		rows = append(rows, row)
+	}
+	if pages > 1 {
+		var navigation []tgbotapi.InlineKeyboardButton
+		nav := func(name string, target int) tgbotapi.InlineKeyboardButton {
+			number := strconv.Itoa(target)
+			label := locale.Text(name, lang, "page", number, "pages", strconv.Itoa(pages))
+			return tgbotapi.NewInlineKeyboardButtonData(label, "range:page"+number+":"+key)
+		}
+		if page > 1 {
+			navigation = append(navigation, nav("btn_range_prev", page-1))
+		}
+		if page < pages {
+			navigation = append(navigation, nav("btn_range_next", page+1))
+		}
+		rows = append(rows, navigation)
+	}
+	if withExport {
+		rows = append(rows, exportRow(key, lang))
+	}
 	rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("btn_cancel", lang), "cancel:"+key)))
 	markup := tgbotapi.NewInlineKeyboardMarkup(rows...)
 	return &markup
 }
 
-// rangeRows offers the whole playlist (or its first limit tracks), the first 10 and 25, and
-// ranges that cover the rest of the playlist, each within the per-request limit.
-func rangeRows(key string, count, limit int, lang string) [][]tgbotapi.InlineKeyboardButton {
-	rows := make([][]tgbotapi.InlineKeyboardButton, 0, 12)
+func rangeShortcuts(key string, count, limit int, lang string) [][]tgbotapi.InlineKeyboardButton {
+	var rows [][]tgbotapi.InlineKeyboardButton
 	effective := min(count, limit)
 	if count <= limit {
 		rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("btn_range_all", lang), "range:all:"+key)))
@@ -200,26 +250,6 @@ func rangeRows(key string, count, limit int, lang string) [][]tgbotapi.InlineKey
 	if effective >= 25 {
 		rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("btn_range_25", lang), "range:25:"+key)))
 	}
-	width := min(playlistRangeWidth(count), limit)
-	var rangeRow []tgbotapi.InlineKeyboardButton
-	buttons := 0
-	for start := 1; start <= count && buttons < maxRangeButtons; start += width {
-		end := min(start+width-1, count)
-		if start == 1 && (end == 10 || end == 25 || end == count) && end <= effective {
-			// The same range already has its "entire playlist", "first 10" or "first 25" button.
-			continue
-		}
-		label := locale.Text("btn_range_custom", lang, "start", strconv.Itoa(start), "end", strconv.Itoa(end))
-		rangeRow = append(rangeRow, tgbotapi.NewInlineKeyboardButtonData(label, "range:"+strconv.Itoa(start)+"-"+strconv.Itoa(end)+":"+key))
-		buttons++
-		if len(rangeRow) == 2 {
-			rows = append(rows, tgbotapi.NewInlineKeyboardRow(rangeRow...))
-			rangeRow = nil
-		}
-	}
-	if len(rangeRow) > 0 {
-		rows = append(rows, tgbotapi.NewInlineKeyboardRow(rangeRow...))
-	}
 	return rows
 }
 
@@ -228,7 +258,7 @@ func rangeRows(key string, count, limit int, lang string) [][]tgbotapi.InlineKey
 func playlistRangeWidth(count int) int {
 	widths := []int{10, 25, 50, 100, 250, 500, 1000}
 	for _, width := range widths {
-		if (count+width-1)/width <= maxRangeButtons {
+		if count <= width*maxRangeButtons {
 			return width
 		}
 	}

@@ -537,7 +537,12 @@ func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang 
 		}
 		return a.sendText(chatID, text, parseMode, markup)
 	}
-	if pending, ok := a.getURL(urlKey, userID, chatID); ok && needsDeliveryChoice(pending) && !a.playlistSelectionOversized(pending, format, quality) {
+	pending, ok := a.getURL(urlKey, userID, chatID)
+	// A format callback must not skip the range step on a long playlist.
+	if callback != nil && ok && pending.exceedsPlaylistLimit(a.cfg.MaxPlaylistTracks) {
+		return
+	}
+	if ok && needsDeliveryChoice(pending) && !a.playlistSelectionOversized(pending, format, quality) {
 		prompt := locale.Text("choose_delivery", lang)
 		if len(pending.Batch) > 0 {
 			prompt = locale.Text("choose_delivery_batch", lang, "count", strconv.Itoa(len(pending.Batch)))

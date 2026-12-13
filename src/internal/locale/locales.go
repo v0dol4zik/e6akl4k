@@ -185,6 +185,8 @@ var texts = map[string]map[string]string{
 	"btn_range_10":         {"ru": "первые 10", "en": "first 10"},
 	"btn_range_25":         {"ru": "2⃣5⃣ первые 25", "en": "2⃣5⃣ first 25"},
 	"btn_range_limit":      {"ru": "первые {limit}", "en": "first {limit}"},
+	"btn_range_prev":       {"ru": "← назад {page}/{pages}", "en": "← prev {page}/{pages}"},
+	"btn_range_next":       {"ru": "далее {page}/{pages} →", "en": "next {page}/{pages} →"},
 	"btn_range_custom":     {"ru": "{start}–{end}", "en": "{start}–{end}"},
 	"queue_full":           {"ru": "бот сейчас занят. попробуй немного позже.", "en": "the bot is busy. please try again later."},
 	"queued":               {"ru": "<b>загрузка в очереди</b>\nпозиция: {position}", "en": "<b>download queued</b>\nposition: {position}"},

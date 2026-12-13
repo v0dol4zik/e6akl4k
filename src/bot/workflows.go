@@ -296,17 +296,31 @@ func (a *app) handleSearchPick(callback *tgbotapi.CallbackQuery) {
 
 func (a *app) handleRangeChoice(callback *tgbotapi.CallbackQuery) {
 	parts := strings.SplitN(callback.Data, ":", 3)
-	if len(parts) != 3 {
+	if len(parts) != 3 || callback.Message == nil || callback.Message.Chat == nil {
 		return
 	}
-	chatID := callback.From.ID
-	if callback.Message != nil && callback.Message.Chat != nil {
-		chatID = callback.Message.Chat.ID
-	}
+	chatID := callback.Message.Chat.ID
 	lang := a.langOrDefault(callback.From.ID)
 	pending, ok := a.getURL(parts[2], callback.From.ID, chatID)
 	if !ok {
 		a.sendText(callback.From.ID, locale.Text("action_unavailable", lang), "", nil)
+		return
+	}
+	if !pending.Preview.IsPlaylist || len(pending.Batch) > 0 || pending.RangeStart != 0 {
+		return
+	}
+	if number, nav := strings.CutPrefix(parts[1], "page"); nav {
+		page, err := strconv.Atoi(number)
+		if err != nil || strconv.Itoa(page) != number {
+			return
+		}
+		markup := rangePageKeyboard(parts[2], pending.Preview.TrackCount, a.cfg.MaxPlaylistTracks, page, lang, pending.URL != "")
+		if markup != nil {
+			// Paging is stateless. If Telegram rejects the edit, keep the
+			// original buttons usable without sending a second preview.
+			edit := tgbotapi.NewEditMessageReplyMarkup(chatID, callback.Message.MessageID, *markup)
+			_, _ = telegram.Send(a.bot, edit)
+		}
 		return
 	}
 	start, end, ok := playlistRange(parts[1], pending.Preview.TrackCount, a.cfg.MaxPlaylistTracks)
@@ -328,6 +342,9 @@ func (a *app) handleRangeChoice(callback *tgbotapi.CallbackQuery) {
 // playlistRange resolves a range button of a playlist with count tracks into its first and last
 // track; a range may lie anywhere in the playlist but select at most limit tracks.
 func playlistRange(choice string, count, limit int) (int, int, bool) {
+	if count < 1 || limit < 1 {
+		return 0, 0, false
+	}
 	switch choice {
 	case "10":
 		return 1, min(10, limit, count), true
@@ -342,7 +359,10 @@ func playlistRange(choice string, count, limit int) (int, int, bool) {
 	}
 	start, startErr := strconv.Atoi(bounds[0])
 	end, endErr := strconv.Atoi(bounds[1])
-	if startErr != nil || endErr != nil || start < 1 || end < start || end > count || end-start+1 > limit {
+	if startErr != nil || endErr != nil || strconv.Itoa(start) != bounds[0] || strconv.Itoa(end) != bounds[1] {
+		return 0, 0, false
+	}
+	if start < 1 || end < start || end > count || end-start+1 > limit {
 		return 0, 0, false
 	}
 	return start, end, true

@@ -437,7 +437,8 @@ type batchHarness struct {
 	mu    sync.Mutex
 	calls []telegramCall
 	// onSendAudio runs inside the fake Telegram handler for every sendAudio call.
-	onSendAudio func()
+	onSendAudio      func()
+	rejectMarkupEdit bool
 }
 
 func (h *batchHarness) snapshot() []telegramCall {
@@ -495,10 +496,14 @@ func newBatchHarness(t *testing.T) *batchHarness {
 		case "getMe":
 			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"bot","username":"testbot"}}`)
 			return
-		case "sendMessage", "editMessageText", "sendAudio", "sendDocument", "answerInlineQuery", "editMessageMedia":
+		case "sendMessage", "editMessageText", "editMessageReplyMarkup", "sendAudio", "sendDocument", "answerInlineQuery", "editMessageMedia":
 			h.mu.Lock()
 			h.calls = append(h.calls, telegramCall{method: method, text: r.FormValue("text"), markup: r.FormValue("reply_markup"), audio: r.FormValue("audio"), form: r.Form})
 			h.mu.Unlock()
+			if method == "editMessageReplyMarkup" && h.rejectMarkupEdit {
+				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: message can't be edited"}`)
+				return
+			}
 			if method == "sendAudio" {
 				if h.onSendAudio != nil {
 					h.onSendAudio()
