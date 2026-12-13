@@ -177,7 +177,7 @@ func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inline
 	}}, nil
 }
 
-// inlineAudioCaption mirrors the plain caption format of direct sends: bold title,
+// inlineAudioCaption mirrors the HTML caption format of direct sends: bold title,
 // artist, duration and the source the audio file was originally fetched from.
 func inlineAudioCaption(candidate inlineCandidate) string {
 	var lines []string
@@ -203,6 +203,7 @@ func inlineResult(resultID string, candidate inlineCandidate, fileID, lang strin
 		audio := tgbotapi.NewInlineQueryResultCachedAudio(resultID, fileID)
 		if caption := inlineAudioCaption(candidate); caption != "" {
 			audio.Caption = caption
+			audio.ParseMode = tgbotapi.ModeHTML
 		}
 		return audio
 	}
@@ -299,7 +300,11 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult) {
 // downloadInline caches a chosen track through the cache channel and turns its loading message
 // into the audio. The cancel callback only signals the job and never overwrites a delivered track.
 func (a *app) downloadInline(ctx context.Context, userID int64, messageID string, candidate inlineCandidate, lang string) {
-	pending := pendingURL{URL: candidate.URL, Preview: mediaPreview{SourceID: candidate.SourceID, Extractor: candidate.Extractor}}
+	pending := pendingURL{URL: candidate.URL, Preview: mediaPreview{
+		URL: candidate.URL, SourceID: candidate.SourceID, Extractor: candidate.Extractor,
+		Title: candidate.Title, Artist: candidate.Artist, Thumbnail: candidate.Thumbnail,
+		Duration: candidate.Duration, DurationSeconds: inlineDurationSeconds(candidate.Duration), TrackCount: 1,
+	}}
 	entry, err := a.ensureCachedAudio(ctx, pending, inlineFormat, inlineQuality, nil)
 	if err == nil {
 		err = ctx.Err()
@@ -308,6 +313,9 @@ func (a *app) downloadInline(ctx context.Context, userID int64, messageID string
 	switch {
 	case err == nil:
 	case a.showInlineCancellation(err, messageID, candidate, lang):
+		return
+	case errors.Is(err, queue.ErrFull):
+		a.editInlineText(messageID, inlineMessageText(locale.Text("queue_full", lang), candidate))
 		return
 	case errors.Is(err, errDiskFull):
 		a.store.increment(a.ctx, "downloads_failed")
