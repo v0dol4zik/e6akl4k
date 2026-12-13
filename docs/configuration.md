@@ -161,6 +161,25 @@ If space falls below the floor, it blocks new writes and may stop further
 active writers. Work ready for read-only delivery can continue, and a disk
 stop does not undo a confirmed delivery or count as user cancellation.
 
+Each controlled media command reserves one of 64 lifecycle slots before
+startup. Its sole owner checks the child without reaping it, signals the
+group only with confirmed ownership, and calls `Wait` once. Cancellation or
+observed leader exit/error starts a one-second request-side shutdown budget
+for signaling, collection, pipe draining and group inspection. This does not
+limit normal runtime or guarantee kernel termination. On timeout the owner
+continues in the background. Callers abandon the command's output and stop
+progress reporting; late writes are discarded. Controlled yt-dlp metadata
+is limited to 8 MiB (private cookie checks retain their 1 MiB limit).
+
+An unresolved command keeps its slot and full write commitment without
+allocation credit, even after request completion and workspace removal.
+After writer cleanup, a check runs after 500 ms. If still unresolved, later
+budget activity can retry at most once per five seconds per group, without
+overlapping a blocked check. Only confirmed collection or absence of the
+child followed by a quiet group scan allows reclamation. Permanent kernel
+or inspection failures can permanently reduce capacity; when all slots are
+occupied new controlled commands are refused before startup.
+
 This is best-effort protection, not a filesystem-enforced quota. A subprocess
 can write past its allowance between checks. Free-space errors block new
 writes; the floor is not an absolute guarantee.

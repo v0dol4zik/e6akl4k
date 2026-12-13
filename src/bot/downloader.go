@@ -527,8 +527,10 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 	var work context.Context
 	var finishDisk func() error
 	defer func() {
-		if finishDisk != nil && (checkpointDiskWrite(work) != nil || diskSpaceError(returnErr)) {
-			keepSession, output, returnErr = false, nil, errDiskFull
+		if finishDisk != nil {
+			if err := checkpointDiskWrite(work); err != nil || diskSpaceError(returnErr) {
+				keepSession, output, returnErr = false, nil, firstError(err, errDiskFull)
+			}
 		}
 		if !keepSession {
 			if finishDisk != nil {
@@ -893,6 +895,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 				return fastStderr, nil
 			} else if errors.Is(fastErr, errDiskFull) || diskSpaceError(fastErr) {
 				return "", errDiskFull
+			} else if ctx.Err() != nil {
+				return "", context.Cause(ctx)
 			} else if fastErr != nil {
 				log.Printf("Загрузка из probe json не удалась, обновляю источник: %v", fastErr)
 			}
@@ -1137,6 +1141,12 @@ func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string
 		}()
 	}
 	err := runMediaCommand(ctx, cmd)
+	close(stopProgress)
+	progressDone.Wait()
+	if errors.Is(err, errGroupUnresolved) {
+		// The copier owns the event streams until Wait; never flush partial lines.
+		return nil, "", err
+	}
 	if ctx.Err() != nil {
 		err = context.Cause(ctx)
 	}
@@ -1144,8 +1154,6 @@ func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string
 	stdoutEvents.close()
 	stderrEvents.close()
 	events.close(err == nil && diskErr == nil)
-	close(stopProgress)
-	progressDone.Wait()
 	if diskErr != nil {
 		return nil, "", diskErr
 	}
@@ -1298,15 +1306,24 @@ func (d *downloader) runOnce(ctx context.Context, args []string) ([]byte, string
 // classified internally and never copied verbatim to application logs.
 func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailure bool) ([]byte, string, error) {
 	cmd := mediaCommand(ctx, d.bin, args...)
-	var stdout bytes.Buffer
-	privateStdout := &limitedBuffer{limit: 1024 * 1024}
+	// A quarantined command can retain its sinks indefinitely. Keep one
+	// extra byte to reject oversized metadata instead of parsing a prefix.
+	const maxMetadata = 8 << 20
+	var stdout limitedBuffer
 	stderr := &limitedBuffer{limit: 256 * 1024}
-	cmd.Stdout = &stdout
+	cmd.Stdout = &stdout.buf
 	if !logFailure {
-		cmd.Stdout = privateStdout
+		stdout.limit = 1 << 20
+		cmd.Stdout = &stdout
+	} else if diskScopeFrom(ctx).dir != "" {
+		stdout.limit = maxMetadata + 1
+		cmd.Stdout = &stdout
 	}
 	cmd.Stderr = stderr
 	err := runMediaCommand(ctx, cmd)
+	if errors.Is(err, errGroupUnresolved) {
+		return nil, "", err
+	}
 	if ctx.Err() != nil {
 		err = ctx.Err()
 	}
@@ -1317,10 +1334,10 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 	if err != nil && logFailure {
 		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
 	}
-	if !logFailure {
-		return []byte(privateStdout.String()), message, err
+	if stdout.limit != 0 && stdout.buf.Len() > maxMetadata {
+		return nil, message, firstError(err, errors.New("yt-dlp metadata exceeds 8 MiB"))
 	}
-	return stdout.Bytes(), message, err
+	return stdout.buf.Bytes(), message, err
 }
 
 func (d *downloader) isolatedCookieFile() (string, func(), error) {

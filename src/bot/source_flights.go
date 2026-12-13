@@ -76,7 +76,7 @@ func (a *app) prepareSource(ctx context.Context, item pendingURL, format, qualit
 			if finished {
 				a.downloader.clearSessions(call.results)
 			} else {
-				// Cancellation returns only after the process group has stopped.
+				// Wait for source cleanup, including quarantine if shutdown timed out.
 				<-call.done
 			}
 		}

@@ -30,16 +30,22 @@ type diskBudget struct {
 	free       func() (int64, error)
 	poll       time.Duration
 	timeout    time.Duration
+
+	groups chan struct{} // One slot per monitored command, retained through quarantine.
+	probe  func(int) (bool, error)
+	leader leaderOps
 }
 
 // A lease holds an unassigned allowance or one writer's grant. After it
-// closes, its paths may still have blocks charged by Statfs, but no promise.
+// closes, Statfs accounts for remaining blocks. Only quarantine retains
+// the entire write promise beyond close, even if all paths were unlinked.
 type diskLease struct {
-	budget *diskBudget
-	limit  int64
-	dirs   map[string]struct{}
-	writer *diskWriter
-	closed bool
+	budget     *diskBudget
+	limit      int64
+	dirs       map[string]struct{}
+	writer     *diskWriter
+	closed     bool
+	quarantine *groupQuarantine
 }
 
 type diskWriter struct {
@@ -76,7 +82,10 @@ func (l *diskLease) bind(ctx context.Context) context.Context {
 }
 
 func newDiskBudget(free func() (int64, error), floor int64) *diskBudget {
-	return &diskBudget{leases: make(map[*diskLease]struct{}), free: free, floor: floor, poll: 5 * time.Second, timeout: diskWaitTimeout}
+	return &diskBudget{
+		leases: make(map[*diskLease]struct{}), free: free, floor: floor, poll: 5 * time.Second, timeout: diskWaitTimeout,
+		groups: make(chan struct{}, 64), probe: liveGroupMember, leader: defaultLeader,
+	}
 }
 
 func diskFree(path string) (int64, error) {
@@ -153,7 +162,7 @@ func (l *diskLease) reapLocked() {
 			delete(l.dirs, dir)
 		}
 	}
-	if l.closed && len(l.dirs) == 0 && l.writer == nil {
+	if l.closed && l.quarantine == nil && len(l.dirs) == 0 && l.writer == nil {
 		delete(l.budget.leases, l)
 	}
 }
@@ -187,6 +196,15 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 	var pending int64
 	for lease := range b.leases {
 		lease.reapLocked()
+		if q := lease.quarantine; q != nil {
+			// Even after owner cleanup, an unlinked file may still be open for writes.
+			pending += lease.limit
+			if !q.retry.IsZero() && !time.Now().Before(q.retry) {
+				q.retry = time.Time{}
+				go lease.recheckGroup(q)
+			}
+			continue
+		}
 		if lease.closed && lease.writer == nil {
 			continue
 		}
@@ -329,10 +347,13 @@ func monitorDiskWrite(ctx context.Context, dir string, estimate int64) (context.
 		b.active--
 		lease.closed = true
 		lease.reapLocked()
+		if q := lease.quarantine; q != nil {
+			time.AfterFunc(diskSampleInterval, func() { lease.recheckGroup(q) })
+		}
 		b.mu.Unlock()
 		cancel(nil)
-		if errors.Is(cause, errDiskFull) {
-			return errDiskFull
+		if errors.Is(cause, errDiskFull) || errors.Is(cause, errGroupUnresolved) {
+			return cause
 		}
 		return nil
 	}, nil
@@ -360,12 +381,16 @@ func diskCheckpoint(ctx context.Context, idle bool) error {
 	scope := diskScopeFrom(ctx)
 	if scope.dir != "" && ctx.Err() == nil {
 		scope.budget.mu.Lock()
+		if scope.lease.quarantine != nil {
+			scope.budget.mu.Unlock()
+			return firstError(context.Cause(ctx), errGroupUnresolved)
+		}
 		scope.lease.writer.idle = idle
 		scope.budget.sampleLocked(scope.lease)
 		scope.budget.mu.Unlock()
 	}
-	if errors.Is(context.Cause(ctx), errDiskFull) {
-		return errDiskFull
+	if cause := context.Cause(ctx); errors.Is(cause, errDiskFull) || errors.Is(cause, errGroupUnresolved) {
+		return cause
 	}
 	return nil
 }
@@ -387,6 +412,10 @@ func startDiskWrite(ctx context.Context) error {
 	if scope.dir != "" {
 		b := scope.budget
 		b.mu.Lock()
+		if scope.lease.quarantine != nil {
+			b.mu.Unlock()
+			return firstError(context.Cause(ctx), errGroupUnresolved)
+		}
 		w := scope.lease.writer
 		w.idle = false
 		if ctx.Err() == nil {

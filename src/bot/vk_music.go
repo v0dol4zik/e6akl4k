@@ -342,6 +342,9 @@ func (d *downloader) encodeVKMP3(ctx context.Context, path, quality string) (str
 	stderr := &limitedBuffer{limit: 64 << 10}
 	cmd.Stderr = stderr
 	err := runMediaCommand(ctx, cmd)
+	if errors.Is(err, errGroupUnresolved) {
+		return "", err
+	}
 	if diskErr := diskCommandError(ctx, err, stderr.String()); diskErr != nil {
 		return "", diskErr
 	}

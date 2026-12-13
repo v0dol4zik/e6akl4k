@@ -122,8 +122,8 @@ func (d *downloader) fetchCover(ctx context.Context, rawURL string) (cover cover
 	lease := diskScopeFrom(ctx).lease
 	defer func() {
 		if finish != nil {
-			if checkpointDiskWrite(ctx) != nil || diskSpaceError(returnErr) {
-				cover, returnErr = coverImage{}, errDiskFull
+			if err := checkpointDiskWrite(ctx); err != nil || diskSpaceError(returnErr) {
+				cover, returnErr = coverImage{}, firstError(err, errDiskFull)
 			}
 			resumeDiskWrite(ctx)
 		}
@@ -151,6 +151,9 @@ func (d *downloader) fetchCover(ctx context.Context, rawURL string) (cover cover
 	var info mediaInfo
 	_ = json.Unmarshal(stdout, &info)
 	files := d.coverFiles(ctx, dir)
+	if ctx.Err() != nil {
+		return coverImage{}, context.Cause(ctx)
+	}
 	if len(files) == 0 {
 		if runErr != nil {
 			return coverImage{}, errors.New(humanizeError(firstNonEmpty(stderr, runErr.Error())))
@@ -162,6 +165,9 @@ func (d *downloader) fetchCover(ctx context.Context, rawURL string) (cover cover
 	if side > 0 {
 		cropped := filepath.Join(dir, "cover.png")
 		if err := d.convertImage(ctx, chosen.path, cropped, fmt.Sprintf("crop=%d:%d", side, side)); err != nil {
+			if ctx.Err() != nil {
+				return coverImage{}, context.Cause(ctx)
+			}
 			log.Printf("Не удалось обрезать обложку: %v", err)
 		} else {
 			path = cropped
@@ -198,6 +204,9 @@ func (d *downloader) coverFiles(ctx context.Context, dir string) []coverFile {
 		default:
 			converted := strings.TrimSuffix(path, filepath.Ext(path)) + ".converted.png"
 			if err := d.convertImage(ctx, path, converted, ""); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
 				log.Printf("Не удалось конвертировать обложку %s: %v", name, err)
 				continue
 			}
@@ -289,6 +298,9 @@ func (d *downloader) convertImage(ctx context.Context, input, output, filter str
 	combined := &limitedBuffer{limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = combined, combined
 	err := runMediaCommand(ctx, cmd)
+	if errors.Is(err, errGroupUnresolved) {
+		return err
+	}
 	if diskErr := diskCommandError(ctx, err, combined.String()); diskErr != nil {
 		return diskErr
 	}

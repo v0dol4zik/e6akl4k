@@ -154,7 +154,7 @@ func (d *downloader) attachReadyVKCover(ctx context.Context, path string, result
 	stderr := &limitedBuffer{limit: 16 << 10}
 	cmd.Stderr = stderr
 	err = runMediaCommand(coverCtx, cmd)
-	if diskCommandError(work, err, stderr.String()) != nil || err != nil {
+	if errors.Is(err, errGroupUnresolved) || diskCommandError(work, err, stderr.String()) != nil || err != nil {
 		return
 	}
 	info, err := os.Stat(out)
