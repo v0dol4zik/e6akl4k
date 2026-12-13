@@ -8,6 +8,19 @@ if (( EUID != 0 )); then
   SUDO="sudo"
 fi
 
+# Both entry points source this file before touching Docker or release state.
+# Lock the project directory itself: .deploy can be missing or root-only.
+# Keep the descriptor open through health checks, recovery and state commit.
+command -v flock >/dev/null 2>&1 || { echo "Нужен flock из util-linux." >&2; exit 1; }
+exec {release_lock_fd}<"$PROJECT_DIR"
+flock -n -E 75 "$release_lock_fd" || {
+  lock_status=$?
+  if (( lock_status == 75 )); then
+    echo "Уже выполняется deploy или rollback в $PROJECT_DIR. Повторите позже." >&2
+  fi
+  exit "$lock_status"
+}
+
 compose_image() {
   # Preserve an exported override across sudo, but leave .env in control if unset.
   local -a overrides=(MUSICBOT_IMAGE="$1")
@@ -50,7 +63,6 @@ load_image_state() {
   fi
 }
 
-# shortcut: run one deploy or rollback at a time; add a lock before concurrent automation.
 save_image_state() (
   local temporary
   temporary="$($SUDO mktemp -- "$state_dir/.images.XXXXXXXX")" || return

@@ -20,6 +20,14 @@ cat > "$fixture/bin/sudo" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 unset SHUTDOWN_TIMEOUT
+if [[ ${LOCK_CONTENDER:-} == yes ]]; then
+  echo "$1" >> "$SIM/unexpected-sudo"
+  exit 99
+fi
+if [[ $1 == mv && ${PAUSE_COMMIT:-} == yes ]]; then
+  echo ready > "$SIM/ready"
+  read -r -t 30 _ < "$SIM/resume"
+fi
 state="$SIM/project/.deploy"
 if [[ -d "$state" ]]; then chmod 0700 "$state"; fi
 trap 'if [[ -d "$state" ]]; then chmod 000 "$state"; fi' EXIT
@@ -227,6 +235,39 @@ expect_state() {
     fail 'saved current and previous image IDs do not match'
   fi
 }
+
+# Hold the first script just before committing the new image pair. Both
+# contenders must fail before even the first privileged preflight/state read.
+setup concurrent
+seed_history
+mkfifo "$SIM/ready" "$SIM/resume"
+exec {ready}<>"$SIM/ready" {resume}<>"$SIM/resume"
+for owner in deploy rollback; do
+  PAUSE_COMMIT=yes bash "$project/$owner.sh" fixture:new > "$SIM/owner" 2>&1 &
+  owner_pid=$!
+  if ! read -r -t 15 -u "$ready" _; then
+    cat "$SIM/owner" >&2
+    echo "FAIL: $owner did not reach state commit" >&2
+    exit 1
+  fi
+  for contender in deploy rollback; do
+    rc=0
+    LOCK_CONTENDER=yes timeout 5 bash "$project/$contender.sh" fixture:new > "$SIM/output" 2>&1 || rc=$?
+    (( rc == 75 )) && [[ ! -e $SIM/unexpected-sudo ]] && grep -q 'deploy.*rollback' "$SIM/output" ||
+      fail "$contender was not excluded by $owner (exit $rc)"
+  done
+  echo resume >&"$resume"
+  wait "$owner_pid" || fail "$owner failed after lock contention"
+  if [[ $owner == deploy ]]; then expect_state "$new" "$old"; else expect_state "$old" "$new"; fi
+done
+exec {ready}>&- {resume}>&-
+# Failing before the switch must not leave the project locked.
+export BUILD_FAIL=yes
+run deploy
+(( rc != 0 && rc != 75 )) || fail 'expected a build failure'
+run rollback
+(( rc == 0 )) || fail 'lock was not released after build failure'
+expect_state "$new" "$old"
 
 # Slow local API, then worst-case startup followed by a Docker probe.
 for READY_AT in 90 274 280; do
