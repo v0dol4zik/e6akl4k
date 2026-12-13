@@ -6,13 +6,12 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
 
-func TestStorePersistsAdminsBansAndAudit(t *testing.T) {
+func TestStorePersistsAdminsAndAudit(t *testing.T) {
 	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -28,56 +27,13 @@ func TestStorePersistsAdminsBansAndAudit(t *testing.T) {
 	if !state.isDynamicAdmin(ctx, 20) {
 		t.Fatal("dynamic admin was not persisted")
 	}
-	if changed, err := state.banUser(ctx, 30, 20, "spam"); err != nil || !changed {
-		t.Fatalf("ban changed=%v err=%v", changed, err)
-	}
-	if ban, ok := state.isBanned(ctx, 30); !ok || ban.Reason != "spam" || ban.BannedBy != 20 {
-		t.Fatalf("ban=%#v ok=%v", ban, ok)
-	}
-	state.audit(ctx, 20, "ban", 30, "spam")
+	state.audit(ctx, 20, "addadmin", 20, "")
 	log, err := state.auditLog(ctx, 10)
-	if err != nil || len(log) != 1 || log[0].Action != "ban" {
+	if err != nil || len(log) != 1 || log[0].Action != "addadmin" {
 		t.Fatalf("audit=%#v err=%v", log, err)
-	}
-	if changed, err := state.pardonUser(ctx, 30); err != nil || !changed {
-		t.Fatalf("pardon changed=%v err=%v", changed, err)
 	}
 	if changed, err := state.deleteAdmin(ctx, 20); err != nil || !changed {
 		t.Fatalf("delete admin changed=%v err=%v", changed, err)
-	}
-}
-
-func TestBannedUpdateIsRejectedBeforeHandlers(t *testing.T) {
-	state, err := openStore(filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer state.Close()
-	if _, err := state.banUser(context.Background(), 30, 10, "spam"); err != nil {
-		t.Fatal(err)
-	}
-	var sent atomic.Int32
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch filepath.Base(r.URL.Path) {
-		case "getMe":
-			fmt.Fprint(w, `{"ok":true,"result":{"id":1,"is_bot":true,"first_name":"bot","username":"test_bot"}}`)
-		case "sendMessage":
-			sent.Add(1)
-			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"date":1,"chat":{"id":30,"type":"private"}}}`)
-		default:
-			fmt.Fprint(w, `{"ok":true,"result":true}`)
-		}
-	})
-	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", handlerClient{handler: handler})
-	if err != nil {
-		t.Fatal(err)
-	}
-	application := newAppWithServices(context.Background(), bot, nil, state, config{AdminIDs: map[int64]bool{10: true}})
-	update := tgbotapi.Update{UpdateID: 1, Message: &tgbotapi.Message{Text: "/start", Entities: []tgbotapi.MessageEntity{{Type: "bot_command", Offset: 0, Length: 6}}, From: &tgbotapi.User{ID: 30}, Chat: &tgbotapi.Chat{ID: 30, Type: "private"}}}
-	success := application.handleUpdate(update)
-	if !success || sent.Load() != 1 {
-		t.Fatalf("banned update success=%v messages=%d", success, sent.Load())
 	}
 }
 
@@ -132,5 +88,45 @@ func TestIDCommandResolvesObservedUsername(t *testing.T) {
 	}
 	if !application.handleAdminCommand(message) || !strings.Contains(reply, "4242") || !strings.Contains(reply, "@known_user") {
 		t.Fatalf("unexpected /id reply: %q", reply)
+	}
+}
+
+func TestLegacyModerationIsInert(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "db")
+	s, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`CREATE TABLE bans(user_id INTEGER PRIMARY KEY);INSERT INTO bans VALUES(11)`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, err = openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, _, tg := newNoticeTestApp(t)
+	a.store = s
+	for _, cmd := range []string{"/ban 11", "/unban 11", "/pardon 11", "/banlist"} {
+		if a.handleAdminCommand(lastfmCommand(10, cmd)) {
+			t.Fatalf("still handled: %s", cmd)
+		}
+	}
+	if !a.handleUpdate(tgbotapi.Update{Message: lastfmCommand(11, "/id")}) {
+		t.Fatal("ignored user")
+	}
+	if got := tg.snapshot(); len(got) != 1 || !strings.Contains(got[0].text, "<code>11</code>") {
+		t.Fatalf("self lookup: %+v", got)
+	}
+	if err := s.setLanguage(a.ctx, 11, "en"); err != nil {
+		t.Fatal(err)
+	}
+	if recipients, _, err := s.noticeRecipients(a.ctx, 10); err != nil || len(recipients) != 1 || recipients[0].UserID != 11 {
+		t.Fatalf("recipients: %v %v", recipients, err)
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT count(*) FROM bans`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("legacy table modified: %d %v", n, err)
 	}
 }

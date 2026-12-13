@@ -120,11 +120,6 @@ func (a *app) fixErrorReport(callback *tgbotapi.CallbackQuery, record errorRepor
 		a.store.unresolveErrorReport(a.ctx, record.ID)
 		a.editErrorReportKeyboard(callback, errorReportKeyboard(record.ID, record.errorReport(), locale.Default))
 	}
-	if _, banned := a.store.isBanned(a.ctx, record.UserID); banned {
-		restore()
-		a.sendText(adminID, locale.Text("report_fix_banned", lang, "id", html.EscapeString(record.ID)), "HTML", nil)
-		return
-	}
 	chatID := record.ChatID
 	if chatID == 0 {
 		chatID = record.UserID

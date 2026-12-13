@@ -47,7 +47,7 @@ Application files are relative to `src/bot/` in the table below; shared modules 
 | `main.go` | Telegram handlers and file delivery. |
 | `workflows.go` | Previews, searches, playlist ranges, and shared caching. |
 | `resolver.go` | Safe oEmbed and Open Graph link resolution. |
-| `store.go` | SQLite languages, observed Telegram users, cache, roles, bans, audit, samples, updates, and history. |
+| `store.go` | SQLite languages, observed Telegram users, cache, roles, audit, samples, updates, and history. |
 | `admin.go` | Owner/admin authorization, moderation commands, `/perf`, and audit views. |
 | `download_trace.go` | Redacted administrator download diagnostics. |
 | `error_report.go` | Deduplicated, redacted forwarding of user-facing errors to the cache or error chat, with report IDs, expected/real classification, and spike alerts. |

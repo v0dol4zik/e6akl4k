@@ -71,13 +71,6 @@ type adminRecord struct {
 	CreatedAt time.Time
 }
 
-type banRecord struct {
-	UserID    int64
-	BannedBy  int64
-	Reason    string
-	CreatedAt time.Time
-}
-
 type auditRecord struct {
 	ActorID   int64
 	Action    string
@@ -183,12 +176,6 @@ CREATE TABLE IF NOT EXISTS admins (
   added_by INTEGER NOT NULL,
   created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS bans (
-  user_id INTEGER PRIMARY KEY,
-  banned_by INTEGER NOT NULL,
-  reason TEXT NOT NULL DEFAULT '',
-  created_at INTEGER NOT NULL
-);
 CREATE TABLE IF NOT EXISTS admin_audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   actor_id INTEGER NOT NULL,
@@ -228,7 +215,6 @@ CREATE TABLE IF NOT EXISTS error_reports (
 CREATE INDEX IF NOT EXISTS error_reports_created_at ON error_reports(created_at);
 CREATE INDEX IF NOT EXISTS telegram_updates_status_id ON telegram_updates(status, update_id);
 CREATE INDEX IF NOT EXISTS download_history_created_at ON download_history(created_at);
-CREATE INDEX IF NOT EXISTS bans_created_at ON bans(created_at);
 CREATE INDEX IF NOT EXISTS admin_audit_created_at ON admin_audit(created_at);
 CREATE INDEX IF NOT EXISTS media_stage_samples_created_at ON media_stage_samples(created_at);
 CREATE INDEX IF NOT EXISTS media_stage_samples_stage_source ON media_stage_samples(stage,source,created_at);
@@ -338,63 +324,6 @@ func (s *store) admins(ctx context.Context) ([]adminRecord, error) {
 		var item adminRecord
 		var created int64
 		if err := rows.Scan(&item.UserID, &item.AddedBy, &created); err != nil {
-			return nil, err
-		}
-		item.CreatedAt = time.Unix(created, 0)
-		result = append(result, item)
-	}
-	return result, rows.Err()
-}
-
-func (s *store) banUser(ctx context.Context, userID, actorID int64, reason string) (bool, error) {
-	if len(reason) > 500 {
-		reason = reason[:500]
-	}
-	result, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO bans(user_id,banned_by,reason,created_at) VALUES(?,?,?,unixepoch())`, userID, actorID, reason)
-	if err != nil {
-		return false, err
-	}
-	changed, _ := result.RowsAffected()
-	return changed > 0, nil
-}
-
-func (s *store) pardonUser(ctx context.Context, userID int64) (bool, error) {
-	result, err := s.db.ExecContext(ctx, `DELETE FROM bans WHERE user_id=?`, userID)
-	if err != nil {
-		return false, err
-	}
-	changed, _ := result.RowsAffected()
-	return changed > 0, nil
-}
-
-func (s *store) isBanned(ctx context.Context, userID int64) (banRecord, bool) {
-	var item banRecord
-	var created int64
-	err := s.db.QueryRowContext(ctx, `SELECT user_id,banned_by,reason,created_at FROM bans WHERE user_id=?`, userID).Scan(&item.UserID, &item.BannedBy, &item.Reason, &created)
-	if err != nil {
-		return banRecord{}, false
-	}
-	item.CreatedAt = time.Unix(created, 0)
-	return item, true
-}
-
-func (s *store) bans(ctx context.Context, limit, offset int) ([]banRecord, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	if offset < 0 {
-		offset = 0
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id,banned_by,reason,created_at FROM bans ORDER BY created_at DESC,user_id LIMIT ? OFFSET ?`, limit, offset)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []banRecord
-	for rows.Next() {
-		var item banRecord
-		var created int64
-		if err := rows.Scan(&item.UserID, &item.BannedBy, &item.Reason, &created); err != nil {
 			return nil, err
 		}
 		item.CreatedAt = time.Unix(created, 0)
@@ -584,10 +513,10 @@ type noticeRecipient struct {
 }
 
 // noticeRecipients lists the users a broadcast reaches: everyone who chose a language, except
-// the sender, banned users and those who muted notices. muted counts the latter.
+// the sender and those who muted notices. muted counts the latter.
 func (s *store) noticeRecipients(ctx context.Context, senderID int64) (recipients []noticeRecipient, muted int, err error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT user_id, language, notifications_off FROM users
-WHERE user_id>0 AND user_id<>? AND user_id NOT IN (SELECT user_id FROM bans) ORDER BY user_id`, senderID)
+WHERE user_id>0 AND user_id<>? ORDER BY user_id`, senderID)
 	if err != nil {
 		return nil, 0, err
 	}
