@@ -232,6 +232,9 @@ CREATE TABLE IF NOT EXISTS audio_fingerprints (
   updated_at INTEGER NOT NULL,
   PRIMARY KEY(fingerprint, cache_key)
 );
+CREATE INDEX IF NOT EXISTS audio_fingerprints_cache ON audio_fingerprints(cache_key);
+CREATE TRIGGER IF NOT EXISTS audio_cache_drop_aliases AFTER DELETE ON audio_cache
+BEGIN DELETE FROM audio_fingerprints WHERE cache_key=old.cache_key; END;
 CREATE INDEX IF NOT EXISTS audio_fingerprints_fingerprint ON audio_fingerprints(fingerprint);
 CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 `)
@@ -263,7 +266,10 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 	if _, err = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS telegram_updates_dispatch ON telegram_updates(status,priority,dispatched,update_id)`); err != nil {
 		return err
 	}
-	return s.invalidateLegacyVKBitrateCache(ctx)
+	if err := s.invalidateLegacyVKBitrateCache(ctx); err != nil {
+		return err
+	}
+	return s.rebuildAudioFingerprints(ctx)
 }
 
 func (s *store) invalidateLegacyVKBitrateCache(ctx context.Context) error {
@@ -661,18 +667,25 @@ func (s *store) putCachedAudio(ctx context.Context, entry cachedAudio) error {
 		mediaType = "audio"
 	}
 	storageKey := audioStorageKey(entry.Key)
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audio_cache(cache_key,file_id,title,artist,duration,format,quality,size,media_type,source,updated_at)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO audio_cache(cache_key,file_id,title,artist,duration,format,quality,size,media_type,source,updated_at)
 VALUES(?,?,?,?,?,?,?,?,?,?,unixepoch()) ON CONFLICT(cache_key) DO UPDATE SET file_id=excluded.file_id,title=excluded.title,
 artist=excluded.artist,duration=excluded.duration,format=excluded.format,quality=excluded.quality,size=excluded.size,media_type=excluded.media_type,source=excluded.source,updated_at=excluded.updated_at`,
 		storageKey, entry.FileID, entry.Title, entry.Artist, entry.Duration, entry.Format, entry.Quality, entry.Size, mediaType, entry.Source)
 	if err != nil {
 		return err
 	}
-	if err := s.putAudioFingerprint(ctx, storageKey, entry.Artist, entry.Title, entry.Duration); err != nil {
-		// A failed fingerprint never blocks the main cache entry; lookups just lose the fuzzy path.
-		log.Printf("Не удалось сохранить отпечаток трека для ключа %q: %v", entry.Key, err)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM audio_fingerprints WHERE cache_key=?`, storageKey); err != nil {
+		return err
 	}
-	return nil
+	if err := putAudioFingerprint(ctx, tx, storageKey, entry.Artist, entry.Title, entry.Duration); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) deleteCachedAudio(ctx context.Context, key string) {
@@ -687,16 +700,14 @@ type fingerprintCandidate struct {
 
 // putAudioFingerprint records the artist+title hash aliasing a cache key so that the same
 // track found through another source (search, another link) reuses the cached file.
-// Failures here must never fail the download itself.
-func (s *store) putAudioFingerprint(ctx context.Context, cacheKey, artist, title, duration string) error {
-	if s == nil || s.db == nil || cacheKey == "" {
-		return nil
-	}
+func putAudioFingerprint(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, cacheKey, artist, title, duration string) error {
 	fingerprint := trackFingerprint(artist, title)
 	if fingerprint == "" {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO audio_fingerprints(fingerprint,cache_key,duration_seconds,updated_at)
+	_, err := db.ExecContext(ctx, `INSERT INTO audio_fingerprints(fingerprint,cache_key,duration_seconds,updated_at)
 VALUES(?,?,?,unixepoch()) ON CONFLICT(fingerprint,cache_key) DO UPDATE SET duration_seconds=excluded.duration_seconds,updated_at=unixepoch()`,
 		fingerprint, cacheKey, parseDurationSeconds(duration))
 	return err
@@ -959,4 +970,51 @@ func (s *store) finishUpdate(ctx context.Context, updateID int, success bool) er
 func (s *store) discardPendingUpdates(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM telegram_updates WHERE status='pending'`)
 	return err
+}
+
+// A pre-upgrade key may have several obsolete aliases. Rebuild only the derived
+// index once; never rewrite or expire a cached Telegram file during repair.
+func (s *store) rebuildAudioFingerprints(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO metadata(name,value) VALUES ('audio_fingerprint_repair_v1','1')`)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n == 0 {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM audio_fingerprints`); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT cache_key,artist,title,duration,updated_at FROM audio_cache`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO audio_fingerprints(fingerprint,cache_key,duration_seconds,updated_at) VALUES(?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for rows.Next() {
+		var key, artist, title, duration string
+		var updated int64
+		if err := rows.Scan(&key, &artist, &title, &duration, &updated); err != nil {
+			return err
+		}
+		if fp := trackFingerprint(artist, title); fp != "" {
+			if _, err := stmt.ExecContext(ctx, fp, key, parseDurationSeconds(duration), updated); err != nil {
+				return err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
