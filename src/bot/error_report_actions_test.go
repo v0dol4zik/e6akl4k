@@ -301,23 +301,6 @@ func TestErrorReportButtons(t *testing.T) {
 		t.Fatalf("a second fix must not notify the user again: %#v", calls)
 	}
 
-	banned := record
-	banned.ID, banned.UserID, banned.ChatID = "rtest002", 555, 555
-	if err := state.saveErrorReport(ctx, banned); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.banUser(ctx, 555, 10, "spam"); err != nil {
-		t.Fatal(err)
-	}
-	press(10, "erp:fixok:rtest002")
-	calls = telegram.snapshot()
-	if len(calls) != 2 || !strings.Contains(calls[0].markup, "erp:retry:rtest002") || calls[1].chatID != "10" || !strings.Contains(calls[1].text, "banned") {
-		t.Fatalf("a banned user must not be notified: %#v", calls)
-	}
-	if unresolved, _ := state.errorReportByID(ctx, "rtest002"); !unresolved.ResolvedAt.IsZero() {
-		t.Fatal("the claim for a banned user must be released")
-	}
-
 	press(10, "erp:retry:rtest001")
 	calls = waitFor(func(call statusTestCall) bool { return call.method == "editMessageText" })
 	if calls[0].chatID != "10" || !strings.Contains(calls[0].text, "retrying the request") || calls[1].text != locale.Text("analyzing", "en") {

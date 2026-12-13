@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"musicbot/src/internal/locale"
-	"musicbot/src/internal/telegram"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -102,38 +101,6 @@ func (a *app) observeTelegramUsers(update tgbotapi.Update) {
 	}
 }
 
-func (a *app) rejectBannedUpdate(update tgbotapi.Update) bool {
-	user := updateUser(update)
-	if user == nil || a.store == nil || a.isAdmin(user.ID) {
-		return false
-	}
-	ban, banned := a.store.isBanned(a.ctx, user.ID)
-	if !banned {
-		return false
-	}
-	reason := strings.TrimSpace(ban.Reason)
-	if reason == "" {
-		reason = "—"
-	}
-	lang := a.langOrDefault(user.ID)
-	switch {
-	case update.Message != nil && update.Message.Chat != nil:
-		a.sendText(update.Message.Chat.ID, locale.Text("banned_notice", lang, "reason", html.EscapeString(reason)), "HTML", nil)
-	case update.CallbackQuery != nil:
-		ctx := context.Background()
-		if priorityUpdate(update) {
-			var cancel context.CancelFunc
-			ctx, cancel = context.WithTimeout(a.ctx, cancelFeedbackTimeout)
-			defer cancel()
-		}
-		config := tgbotapi.NewCallbackWithAlert(update.CallbackQuery.ID, locale.Text("banned_notice", lang, "reason", reason))
-		_, _ = telegram.RequestContext(ctx, a.bot, config)
-	case update.InlineQuery != nil:
-		a.answerInline(update.InlineQuery.ID, nil, lang)
-	}
-	return true
-}
-
 // adminUsage escapes a usage line: placeholders such as <tg_id> would otherwise be read as
 // HTML tags and Telegram would refuse the whole message.
 func adminUsage(lang, usage string) string {
@@ -209,7 +176,7 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 	case "log":
 		a.handleAdminDownloadLog(message)
 		return true
-	case "ban", "pardon", "unban", "addadmin", "deladmin", "admins", "banlist", "userinfo", "adminlog", "msgall", "msg":
+	case "addadmin", "deladmin", "admins", "userinfo", "adminlog", "msgall", "msg":
 		// handled below
 	default:
 		return false
@@ -223,45 +190,6 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 	}
 
 	switch command {
-	case "ban":
-		target, reason, ok := parseAdminTarget(message.CommandArguments())
-		if !ok {
-			a.sendText(message.Chat.ID, adminUsage(lang, "/ban <tg_id> [причина]"), "HTML", nil)
-			return true
-		}
-		if a.isAdmin(target) {
-			a.sendText(message.Chat.ID, locale.Text("admin_protected", lang), "", nil)
-			return true
-		}
-		changed, err := a.store.banUser(a.ctx, target, message.From.ID, reason)
-		if err != nil {
-			a.adminStoreError(message, err)
-			return true
-		}
-		if changed {
-			a.store.audit(a.ctx, message.From.ID, "ban", target, reason)
-			a.cancelUserDownloads(target)
-			a.adminDone(message, "ban", target)
-		} else {
-			a.adminNoChange(message, target)
-		}
-	case "pardon", "unban":
-		target, _, ok := parseAdminTarget(message.CommandArguments())
-		if !ok {
-			a.sendText(message.Chat.ID, adminUsage(lang, "/pardon <tg_id>"), "HTML", nil)
-			return true
-		}
-		changed, err := a.store.pardonUser(a.ctx, target)
-		if err != nil {
-			a.adminStoreError(message, err)
-			return true
-		}
-		if changed {
-			a.store.audit(a.ctx, message.From.ID, "pardon", target, "")
-			a.adminDone(message, "pardon", target)
-		} else {
-			a.adminNoChange(message, target)
-		}
 	case "addadmin":
 		target, _, ok := parseAdminTarget(message.CommandArguments())
 		if !ok {
@@ -278,7 +206,6 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 			return true
 		}
 		if changed {
-			_, _ = a.store.pardonUser(a.ctx, target)
 			a.store.audit(a.ctx, message.From.ID, "addadmin", target, "")
 			registerChatCommands(a.bot, target, a.cfg.LastfmAPIKey != "")
 			a.adminDone(message, "addadmin", target)
@@ -313,8 +240,6 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 		a.handleDirectNoticeCommand(message, lang)
 	case "admins":
 		a.sendAdminList(message)
-	case "banlist":
-		a.sendBanList(message)
 	case "userinfo":
 		a.sendUserInfo(message)
 	case "adminlog":
@@ -335,20 +260,6 @@ func (a *app) adminStoreError(message *tgbotapi.Message, err error) {
 	a.sendText(message.Chat.ID, locale.Text("admin_db_error", a.langOrDefault(message.From.ID), "error", html.EscapeString(err.Error())), "HTML", nil)
 }
 
-func (a *app) cancelUserDownloads(userID int64) {
-	a.mu.Lock()
-	var cancels []context.CancelFunc
-	for _, active := range a.active {
-		if active.userID == userID {
-			cancels = append(cancels, active.cancel)
-		}
-	}
-	a.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
-}
-
 func (a *app) sendAdminList(message *tgbotapi.Message) {
 	lang := a.langOrDefault(message.From.ID)
 	lines := []string{locale.Text("admin_list_title", lang)}
@@ -360,28 +271,6 @@ func (a *app) sendAdminList(message *tgbotapi.Message) {
 		lines = append(lines, fmt.Sprintf("<code>%d</code> — %s", id, role))
 	}
 	if len(lines) == 1 {
-		lines = append(lines, locale.Text("admin_empty", lang))
-	}
-	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
-}
-
-func (a *app) sendBanList(message *tgbotapi.Message) {
-	lang := a.langOrDefault(message.From.ID)
-	page, _ := strconv.Atoi(strings.TrimSpace(message.CommandArguments()))
-	if page < 1 {
-		page = 1
-	}
-	records, err := a.store.bans(a.ctx, 20, (page-1)*20)
-	if err != nil {
-		a.adminStoreError(message, err)
-		return
-	}
-	lines := []string{locale.Text("admin_bans_title", lang, "page", strconv.Itoa(page))}
-	for _, record := range records {
-		reason := html.EscapeString(firstNonEmpty(record.Reason, "—"))
-		lines = append(lines, fmt.Sprintf("<code>%d</code> · %s · %s", record.UserID, record.CreatedAt.Format("2006-01-02"), reason))
-	}
-	if len(records) == 0 {
 		lines = append(lines, locale.Text("admin_empty", lang))
 	}
 	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
@@ -405,11 +294,7 @@ func (a *app) sendUserInfo(message *tgbotapi.Message) {
 	} else if a.isAdmin(target) {
 		role = locale.Text("admin_role_admin", lang)
 	}
-	ban, banned := a.store.isBanned(a.ctx, target)
-	lines := []string{fmt.Sprintf("<code>%d</code>", target), locale.Text("admin_user_line", lang, "role", role, "known", strconv.FormatBool(known), "lang", firstNonEmpty(info.Language, "—"), "downloads", strconv.FormatInt(info.Downloads, 10), "banned", strconv.FormatBool(banned))}
-	if banned && ban.Reason != "" {
-		lines = append(lines, locale.Text("admin_reason_line", lang, "reason", html.EscapeString(ban.Reason)))
-	}
+	lines := []string{fmt.Sprintf("<code>%d</code>", target), locale.Text("admin_user_line", lang, "role", role, "known", strconv.FormatBool(known), "lang", firstNonEmpty(info.Language, "—"), "downloads", strconv.FormatInt(info.Downloads, 10))}
 	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
 }
 

@@ -82,7 +82,7 @@ func (n *noticeTelegram) waitFor(t *testing.T, match func(noticeCall) bool) []no
 }
 
 // newNoticeTestApp has owner 10, users 11, 14 (blocked the bot) and 15 (Russian), user 12 who
-// muted notices and banned user 13.
+// muted notices.
 func newNoticeTestApp(t *testing.T) (*app, *store, *noticeTelegram) {
 	t.Helper()
 	dir := t.TempDir()
@@ -98,15 +98,12 @@ func newNoticeTestApp(t *testing.T) (*app, *store, *noticeTelegram) {
 		t.Fatal(err)
 	}
 	application.bot = bot
-	for _, userID := range []int64{12, 13, 14} {
+	for _, userID := range []int64{12, 14} {
 		application.setLang(userID, "en")
 	}
 	application.setLang(15, "ru")
 	ctx := context.Background()
 	if err := state.setNotificationsOff(ctx, 12, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := state.banUser(ctx, 13, 10, "spam"); err != nil {
 		t.Fatal(err)
 	}
 	return application, state, telegram
@@ -169,7 +166,7 @@ func TestBroadcastPreviewsConfirmsAndReports(t *testing.T) {
 	if err := json.Unmarshal([]byte(calls[1].entities), &entities); err != nil || !reflect.DeepEqual(entities, []tgbotapi.MessageEntity{{Type: "bold", Offset: 3, Length: 5}}) {
 		t.Fatalf("preview entities = %s, %v", calls[1].entities, err)
 	}
-	// 11, 14 and 15 get it; the sender, muted 12 and banned 13 do not.
+	// 11, 14 and 15 get it; the sender, muted 12 do not.
 	if want := locale.Text("notice_confirm", "en", "count", "3", "muted", "1"); calls[2].text != want {
 		t.Fatalf("confirmation = %q, want %q", calls[2].text, want)
 	}
