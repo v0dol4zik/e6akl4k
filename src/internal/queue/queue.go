@@ -137,10 +137,11 @@ type rateBucket struct {
 }
 
 type RateLimiter struct {
-	mu      sync.Mutex
-	limit   int
-	window  time.Duration
-	buckets map[int64]rateBucket
+	mu        sync.Mutex
+	limit     int
+	window    time.Duration
+	nextSweep time.Time
+	buckets   map[int64]rateBucket
 }
 
 func NewRateLimiter(limit int, window time.Duration) *RateLimiter {
@@ -151,7 +152,10 @@ func (r *RateLimiter) Allow(userID int64) (bool, time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := time.Now()
-	if len(r.buckets) > 10000 {
+	// Limit global reclamation to one pass per window. Each caller still
+	// checks its own bucket below, even when the pass is deferred.
+	if len(r.buckets) > 10_000 && !now.Before(r.nextSweep) {
+		r.nextSweep = now.Add(r.window)
 		for id, old := range r.buckets {
 			if now.Sub(old.started) >= r.window {
 				delete(r.buckets, id)
