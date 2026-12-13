@@ -18,7 +18,9 @@
 
 `e6akl4k` is a self-hosted Telegram bot for finding and downloading music. It can search for tracks by name: for example, send `Lunar Abyss - Lchavasse` and the bot will show the results it found on YouTube - pick the right one, choose the download quality, and receive the finished track file.
 
-Supported audio links, including Newgrounds tracks and Yandex Music tracks with a valid Yandex session, are downloaded directly from their source. The bot also handles albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, tracklist and cover export, and last.fm lists. Spotify, Apple Music, Deezer, and Tidal links are used as search hints rather than direct audio sources.
+The bot downloads tracks directly from supported sources, including Newgrounds and Yandex Music. Yandex Music requires a valid session. The bot uses Spotify, Apple Music, Deezer, and Tidal links to search for matching tracks on YouTube.
+
+The bot supports albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, and tracklist and cover export. Last.fm lists are available when the operator configures a working [API key](docs/configuration.md).
 
 Send a voice message with 5-20 seconds of music playing in the private chat: the bot will recognize the song through Shazam and send the full track as MP3 320. Recordings of 3 to 60 seconds and up to 2 MiB are accepted. If the YouTube match is uncertain, the bot will offer versions to choose from. Docker includes recognition support; [native setup](docs/configuration.md#music-recognition) uses Python and `requirements-shazam.txt`, with no Shazam API key.
 
@@ -52,7 +54,9 @@ git pull --ff-only origin main
 
 `e6akl4k` - self-hosted Telegram-бот для поиска и скачивания музыки. Бот умеет искать треки по запросу, например: `Lunar Abyss - Lchavasse` бот выдаст результаты которые он нашел на Youtube и из них можно выбрать один - выбрать качество скачивания - и затем получить файл трека
 
-Поддерживаемые аудиоссылки, включая треки Newgrounds, скачиваются напрямую с исходного сервиса. Он также поддерживает альбомы, плейлисты, inline-поиск, MP3, FLAC, M4A, OGG, историю загрузок, Telegram-кэш, экспорт треклистов и обложек и списки last.fm. Ссылки Spotify, Apple Music, Deezer, Tidal и Яндекс музыка (p.s. для Яндекса, медиа скачиваются только при действующей сессии)
+Бот скачивает треки напрямую с поддерживаемых сервисов, включая Newgrounds и Яндекс Музыку. Для Яндекс Музыки нужна действующая сессия. По ссылкам Spotify, Apple Music, Deezer и Tidal бот ищет подходящие треки на YouTube.
+
+Бот поддерживает альбомы, плейлисты, inline-поиск, MP3, FLAC, M4A, OGG, историю загрузок, кэш Telegram, экспорт треклистов и обложек. Списки Last.fm доступны, если администратор настроил рабочий [ключ API](docs/configuration.md).
 
 Отправь в личный чат голосовое с 5-20 секундами звучащей музыки: бот распознает песню через Shazam и пришлёт полный трек в MP3 320. Принимаются записи от 3 до 60 секунд размером до 2 МиБ. Если совпадение на YouTube сомнительное, бот предложит выбрать версию. В Docker всё уже установлено; для [нативного запуска](docs/configuration.md#music-recognition) нужны Python и `requirements-shazam.txt`, ключ Shazam не требуется.
 

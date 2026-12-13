@@ -17,7 +17,7 @@ chmod 600 .env
 | `CACHE_CHAT_ID` | empty | Private cache channel ID used for inline audio and, by default, for user-facing error reports. |
 | `INLINE_CACHE_CHAT_ID` | empty | Legacy alias for `CACHE_CHAT_ID`. |
 | `ERROR_CHAT_ID` | `CACHE_CHAT_ID` | Optional separate chat for user-facing error reports. Without both variables error reporting is disabled. |
-| `LASTFM_API_KEY` | empty | last.fm API key that enables `/lastfm`. Without it the command is hidden from the menu. Create one at https://www.last.fm/api/account/create. |
+| `LASTFM_API_KEY` | empty | [Last.fm API key](https://www.last.fm/api/account/create) for linking profiles and fetching lists. Removing the key hides `/lastfm` from the menu and help. Existing links remain in SQLite until the user runs `/lastfm off` or taps the unlink button in an old menu. |
 | `SHAZAM_PYTHON` | `python3` (Docker: `/opt/shazam/bin/python`) | Python interpreter with `requirements-shazam.txt` installed for voice-message music recognition. No Shazam API key is needed. |
 | `TELEGRAM_API_URL` | empty | Base URL of a local Telegram Bot API server, such as `http://telegram-bot-api:8081`. Empty means the cloud Bot API. See [Files over 50 MB](#files-over-50-mb). |
 | `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
