@@ -451,6 +451,14 @@ var texts = map[string]map[string]string{
 		"ru": "загрузка отменена. подтверждено отправленных треков: {sent}. отправка без подтверждения ещё может завершиться.",
 		"en": "download cancelled. confirmed tracks: {sent}. an unconfirmed send may still arrive.",
 	},
+	"cache_prepare_failed": {
+		"ru": "не удалось подготовить трек. попробуй позже.",
+		"en": "couldn't prepare the track. try again later.",
+	},
+	"cache_delivery_unconfirmed": {
+		"ru": "Telegram не подтвердил отправку. трек ещё может прийти.",
+		"en": "Telegram didn't confirm delivery. the track may still arrive.",
+	},
 	"download_error": {
 		"ru": "<b>ошибка загрузки:</b> {error}",
 		"en": "<b>download error:</b> {error}",

@@ -23,6 +23,7 @@ type statusReporter struct {
 	cancelKey string
 	updates   chan string
 	cancel    context.CancelFunc
+	done      chan struct{}
 	mu        sync.Mutex
 	lastAt    time.Time
 	lastPct   int
@@ -48,11 +49,13 @@ func newStatusReporter(ctx context.Context, application *app, message *tgbotapi.
 	}
 	reporterCtx, cancel := context.WithCancel(ctx)
 	reporter := &statusReporter{ctx: ctx, app: application, message: message, lang: lang, cancelKey: cancelKey, updates: make(chan string, 1), cancel: cancel, lastPct: -1}
+	reporter.done = make(chan struct{})
 	go reporter.loop(reporterCtx)
 	return reporter
 }
 
 func (r *statusReporter) loop(ctx context.Context) {
+	defer close(r.done)
 	for {
 		select {
 		case text := <-r.updates:
@@ -65,9 +68,18 @@ func (r *statusReporter) loop(ctx context.Context) {
 	}
 }
 
-func (r *statusReporter) close() {
-	if r != nil && r.cancel != nil {
-		r.cancel()
+// The download owner stops progress before terminal feedback. If a transport
+// ignores cancellation, don't race its outstanding edit on the same message.
+func (r *statusReporter) close() *tgbotapi.Message {
+	if r.cancel == nil {
+		return r.message
+	}
+	r.cancel()
+	select {
+	case <-r.done:
+		return r.message
+	case <-time.After(cancelFeedbackTimeout):
+		return nil
 	}
 }
 

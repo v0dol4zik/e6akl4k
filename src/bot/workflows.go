@@ -417,13 +417,18 @@ func generalCacheKey(rawURL, format, quality string) string {
 	return "url:" + hex.EncodeToString(sum[:16]) + ":" + strings.ToLower(format) + ":" + strings.ToLower(quality)
 }
 
+var (
+	errCachePrepare  = errors.New("cache preparation failed")
+	errCacheDelivery = errors.New("cached track delivery not confirmed")
+)
+
 // tryCachedDownload delivers a single track through the file_id cache channel. handled is false when
 // the caller must download it the usual way; tooLarge means the track does not fit the Telegram
-// limit in this format and lighter formats were offered instead. Return the actual error so
-// the caller can distinguish interrupted delivery from a later cancellation.
-func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, queued func(int), reporters ...*statusReporter) (handled bool, deliveredKey string, tooLarge bool, err error) {
+// limit in this format and lighter formats were offered instead. Only a confirmed user send
+// returns an entry. Keep diagnostics here; the caller owns terminal feedback.
+func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, queued func(int), reporters ...*statusReporter) (handled bool, delivered *cachedAudio, tooLarge bool, err error) {
 	if a.store == nil {
-		return false, "", false, nil
+		return false, nil, false, nil
 	}
 	urlKey := downloadIdentity(pending.URL, format, quality)
 	keys := []string{}
@@ -461,55 +466,52 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 				if fingerprintKeys[key] {
 					a.store.increment(ctx, "fingerprint_cache_hits")
 				}
-				return true, entry.Key, false, nil
+				return true, &entry, false, nil
 			} else if ctx.Err() != nil {
-				return true, "", false, ctx.Err()
+				return true, nil, false, ctx.Err()
 			} else if !invalidCachedFileError(err) {
 				a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
-				a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-				return true, "", false, err
+				return true, nil, false, errCacheDelivery
 			}
 			a.store.deleteCachedAudio(ctx, key)
 		}
 	}
 	if a.cfg.CacheChatID == 0 {
-		return false, "", false, nil
+		return false, nil, false, nil
 	}
 	entry, err := a.ensureCachedAudio(ctx, pending, format, quality, queued, reporters...)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true, "", false, ctx.Err()
+			return true, nil, false, ctx.Err()
 		}
 		if errors.Is(err, queue.ErrFull) || errors.Is(err, context.Canceled) || errors.Is(err, errDiskFull) {
-			return true, "", false, err
+			return true, nil, false, err
 		}
 		var oversized fileTooLargeError
 		if errors.As(err, &oversized) {
 			a.offerLighterFormats(chatID, pending.UserID, []downloadResult{oversized.Result}, format, quality, pending.Delivery, lang, &pending)
-			return true, "", true, nil
+			return true, nil, true, nil
 		}
 		a.checkDownloadCookieFailure(err.Error(), sourceHost(pending.URL))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
-		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-		return true, "", false, err
+		return true, nil, false, errCachePrepare
 	}
 	started := time.Now()
 	err = a.sendCachedAudio(ctx, chatID, entry, lang)
 	logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", false, "format", entry.Format)
 	if err != nil {
 		if ctx.Err() != nil {
-			return true, "", false, ctx.Err()
+			return true, nil, false, ctx.Err()
 		}
 		if invalidCachedFileError(err) {
 			a.store.deleteCachedAudio(ctx, entry.Key)
-			return false, "", false, nil
+			return false, nil, false, nil
 		}
 		a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
-		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
-		return true, "", false, err
+		return true, nil, false, errCacheDelivery
 	}
 	mediaOperationFromContext(ctx).delivered(ctx)
-	return true, entry.Key, false, nil
+	return true, &entry, false, nil
 }
 
 func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format, quality string, queued func(int), reporters ...*statusReporter) (cachedAudio, error) {
@@ -823,14 +825,19 @@ func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang
 
 // replaceStatusText rewrites a status message with text (HTML) and falls back to a new message.
 func (a *app) replaceStatusText(chatID int64, status *tgbotapi.Message, text string) {
+	a.replaceStatusWithMarkup(context.Background(), chatID, status, text, nil)
+}
+
+func (a *app) replaceStatusWithMarkup(ctx context.Context, chatID int64, status *tgbotapi.Message, text string, markup *tgbotapi.InlineKeyboardMarkup) {
 	if status != nil {
 		edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, text)
 		edit.ParseMode = "HTML"
-		if _, err := telegram.Send(a.bot, edit); err == nil {
+		edit.ReplyMarkup = markup
+		if _, err := telegram.SendContext(ctx, a.bot, edit); err == nil {
 			return
 		}
 	}
-	a.sendText(chatID, text, "HTML", nil)
+	a.sendTextContext(ctx, chatID, text, "HTML", markup)
 }
 
 func batchPreviewText(previews []mediaPreview, failed []string, lang string) string {

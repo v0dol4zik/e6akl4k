@@ -734,7 +734,7 @@ func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 		}
-		if r.FormValue("text") == locale.Text("queue_full", "en") && strings.Contains(r.FormValue("reply_markup"), "selection") {
+		if filepath.Base(r.URL.Path) == "editMessageText" && r.FormValue("message_id") == "2" && r.FormValue("text") == locale.Text("queue_full", "en") && strings.Contains(r.FormValue("reply_markup"), "selection") {
 			retryShown.Store(true)
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":10,"type":"private"},"text":"status"}}`)
@@ -758,6 +758,10 @@ func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
 	pending := pendingURL{URL: "https://youtu.be/bbbbbbbbbbb", UserID: 10, ChatID: 10, ExpiresAt: time.Now().Add(time.Minute)}
 	a.restoreURL(key, pending)
 	a.downloadForActiveUser(10, 10, key, "mp3", "320", "en", nil)
+	var status, reason string
+	if err := state.db.QueryRow(`SELECT status,error FROM download_history`).Scan(&status, &reason); err != nil || status != "queue_full" || reason == "" {
+		t.Fatalf("history status=%q reason=%q err=%v", status, reason, err)
+	}
 	got, ok := a.getURL(key, 10, 10)
 	if !ok || got.URL != pending.URL || !retryShown.Load() {
 		t.Fatalf("restored=%v pending=%+v retry shown=%v", ok, got, retryShown.Load())
