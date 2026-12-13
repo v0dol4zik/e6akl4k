@@ -119,6 +119,10 @@ func parseAdminTarget(arguments string) (int64, string, bool) {
 	return id, strings.TrimSpace(strings.TrimPrefix(arguments, fields[0])), true
 }
 
+func inOwnPrivateChat(message *tgbotapi.Message, userID int64) bool {
+	return message != nil && message.Chat != nil && message.Chat.IsPrivate() && message.Chat.ID == userID
+}
+
 func (a *app) requireAdmin(message *tgbotapi.Message, owner bool) bool {
 	allowed := a.isAdmin(message.From.ID)
 	if owner {
@@ -126,8 +130,28 @@ func (a *app) requireAdmin(message *tgbotapi.Message, owner bool) bool {
 	}
 	if !allowed {
 		a.sendText(message.Chat.ID, locale.Text("admin_forbidden", a.langOrDefault(message.From.ID)), "", nil)
+		return false
 	}
-	return allowed
+	if inOwnPrivateChat(message, message.From.ID) {
+		return true
+	}
+	// These actions do not require a preview. Keep them available, but never
+	// publish their outcome (including mute state and database errors).
+	switch strings.ToLower(message.Command()) {
+	case "addadmin", "deladmin", "msg":
+		return true
+	}
+	a.sendText(message.Chat.ID, locale.Text("personal_private_only", a.langOrDefault(message.From.ID)), "", nil)
+	return false
+}
+
+func (a *app) adminResult(message *tgbotapi.Message, key string, args ...string) {
+	lang := a.langOrDefault(message.From.ID)
+	if !inOwnPrivateChat(message, message.From.ID) {
+		a.sendText(message.Chat.ID, locale.Text("admin_processed", lang), "", nil)
+		return
+	}
+	a.sendText(message.Chat.ID, locale.Text(key, lang, args...), "HTML", nil)
 }
 
 func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
@@ -219,7 +243,7 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 			return true
 		}
 		if a.isOwner(target) {
-			a.sendText(message.Chat.ID, locale.Text("admin_protected", lang), "", nil)
+			a.adminResult(message, "admin_protected")
 			return true
 		}
 		changed, err := a.store.deleteAdmin(a.ctx, target)
@@ -249,15 +273,15 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 }
 
 func (a *app) adminDone(message *tgbotapi.Message, action string, target int64) {
-	a.sendText(message.Chat.ID, locale.Text("admin_done", a.langOrDefault(message.From.ID), "action", action, "id", strconv.FormatInt(target, 10)), "HTML", nil)
+	a.adminResult(message, "admin_done", "action", action, "id", strconv.FormatInt(target, 10))
 }
 
 func (a *app) adminNoChange(message *tgbotapi.Message, target int64) {
-	a.sendText(message.Chat.ID, locale.Text("admin_no_change", a.langOrDefault(message.From.ID), "id", strconv.FormatInt(target, 10)), "HTML", nil)
+	a.adminResult(message, "admin_no_change", "id", strconv.FormatInt(target, 10))
 }
 
 func (a *app) adminStoreError(message *tgbotapi.Message, err error) {
-	a.sendText(message.Chat.ID, locale.Text("admin_db_error", a.langOrDefault(message.From.ID), "error", html.EscapeString(err.Error())), "HTML", nil)
+	a.adminResult(message, "admin_db_error", "error", html.EscapeString(err.Error()))
 }
 
 func (a *app) sendAdminList(message *tgbotapi.Message) {

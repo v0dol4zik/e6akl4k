@@ -217,6 +217,7 @@ func TestErrorReportButtons(t *testing.T) {
 	telegram := &statusTestTelegram{}
 	application, state, _, _ := newStatusTestApp(t, telegram)
 	application.errorReports = nil
+	application.cfg.ErrorChatID = -1001
 	application.setLang(987654321, "en")
 	ctx := context.Background()
 	record := errorReportRecord{ID: "rtest001", Stage: "download", Class: errorClassReal, Fingerprint: "x", ChatID: 987654321, UserID: 987654321,

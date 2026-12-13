@@ -359,13 +359,17 @@ func isCancellationText(message string) bool {
 	return strings.Contains(message, context.Canceled.Error()) || strings.Contains(message, context.DeadlineExceeded.Error())
 }
 
+func (a *app) errorReportChatID() int64 {
+	if a.cfg.ErrorChatID != 0 {
+		return a.cfg.ErrorChatID
+	}
+	return a.cfg.CacheChatID
+}
+
 // startErrorReporter posts queued reports to ERROR_CHAT_ID or, by default, the cache channel.
 // It is a no-op when neither chat is configured.
 func (a *app) startErrorReporter(ctx context.Context) {
-	chatID := a.cfg.ErrorChatID
-	if chatID == 0 {
-		chatID = a.cfg.CacheChatID
-	}
+	chatID := a.errorReportChatID()
 	if chatID == 0 || a.bot == nil {
 		return
 	}
