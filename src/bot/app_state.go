@@ -212,7 +212,7 @@ func (a *app) getURL(key string, userID, chatID int64) (pendingURL, bool) {
 	request, ok := a.urls[key]
 	if !ok || request.UserID != userID || request.ChatID != chatID || time.Now().After(request.ExpiresAt) {
 		if ok && time.Now().After(request.ExpiresAt) {
-			delete(a.urls, key)
+			a.removeURLLocked(key)
 		}
 		return pendingURL{}, false
 	}
@@ -225,7 +225,7 @@ func (a *app) setURLRange(key string, userID, chatID int64, start, end int) (pen
 	request, ok := a.urls[key]
 	if !ok || request.UserID != userID || request.ChatID != chatID || time.Now().After(request.ExpiresAt) {
 		if ok && time.Now().After(request.ExpiresAt) {
-			delete(a.urls, key)
+			a.removeURLLocked(key)
 		}
 		return pendingURL{}, false
 	}
@@ -247,7 +247,7 @@ func (a *app) setURLDelivery(key string, userID, chatID int64, delivery string) 
 	request, ok := a.urls[key]
 	if !ok || request.UserID != userID || request.ChatID != chatID || time.Now().After(request.ExpiresAt) {
 		if ok && time.Now().After(request.ExpiresAt) {
-			delete(a.urls, key)
+			a.removeURLLocked(key)
 		}
 		return pendingURL{}, false
 	}
@@ -288,10 +288,19 @@ func (a *app) storeURL(request pendingURL) (string, error) {
 	a.urls[key] = request
 	a.urlOrder = append(a.urlOrder, key)
 	for len(a.urlOrder) > maxStoredEntries {
-		delete(a.urls, a.urlOrder[0])
+		a.removeURLLocked(a.urlOrder[0])
 		a.urlOrder = a.urlOrder[1:]
 	}
 	return key, nil
+}
+
+// Consuming, cancelling or evicting a selection invalidates its outstanding
+// feedback even if the same key is subsequently restored by another attempt.
+func (a *app) removeURLLocked(key string) {
+	if f := a.urls[key].feedback; f != nil {
+		f.cancel()
+	}
+	delete(a.urls, key)
 }
 
 func (a *app) popURL(key string, userID, chatID int64) (pendingURL, bool) {
@@ -300,11 +309,12 @@ func (a *app) popURL(key string, userID, chatID int64) (pendingURL, bool) {
 	request, ok := a.urls[key]
 	if !ok || request.UserID != userID || request.ChatID != chatID || time.Now().After(request.ExpiresAt) {
 		if ok && time.Now().After(request.ExpiresAt) {
-			delete(a.urls, key)
+			a.removeURLLocked(key)
 		}
 		return pendingURL{}, false
 	}
-	delete(a.urls, key)
+	a.removeURLLocked(key)
+	request.feedback = nil
 	return request, true
 }
 

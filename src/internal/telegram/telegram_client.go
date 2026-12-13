@@ -208,6 +208,16 @@ func Send(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, er
 	return SendContext(context.Background(), bot, config)
 }
 
+// SendOnceContext leaves all retries to the caller. Use for short-lived UI
+// controls that must recheck ownership and lifetime before another API call.
+func SendOnceContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
+	client, shutdown := botWithContext(ctx, bot)
+	if err := retryTimerErr(ctx, shutdown); err != nil {
+		return tgbotapi.Message{}, err
+	}
+	return client.Send(config)
+}
+
 func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
 	var message tgbotapi.Message
 	var err error

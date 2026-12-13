@@ -76,6 +76,7 @@ func (r *deliveryReport) add(other deliveryReport) {
 }
 
 type pendingURL struct {
+	feedback   *cacheFeedback // transient; never persisted in delivery receipts
 	operation  *mediaOperation
 	URL        string
 	ChatID     int64
@@ -666,11 +667,19 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	a.mu.Lock()
 	a.active[cancelKey] = activeDownload{cancel: cancel, chatID: chatID, userID: userID}
 	a.mu.Unlock()
-	defer func() {
+	// A delayed keyboard may still be cancelled using the old status button.
+	// Only the cancellation handle survives; the user and worker slots do not.
+	var deferredFeedback bool
+	releaseCancel := func() {
 		a.mu.Lock()
 		delete(a.active, cancelKey)
 		a.mu.Unlock()
 		cancel()
+	}
+	defer func() {
+		if !deferredFeedback {
+			releaseCancel()
+		}
 	}()
 	if status != nil {
 		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, starting, *downloadCancelKeyboard(cancelKey, lang))
@@ -688,29 +697,15 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	defer stopProgress()
 	finishCacheStatus := func(key string, markup *tgbotapi.InlineKeyboardMarkup) {
 		stopProgress()
-		text := locale.Text(key, lang)
+		feedback := &cacheFeedback{cancel: cancel, chatID: chatID, text: locale.Text(key, lang), markup: markup}
 		if status != nil {
-			edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, text)
-			edit.ParseMode = "HTML"
-			edit.ReplyMarkup = markup
-			ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
-			_, err := telegram.SendContext(ctx, a.bot, edit)
-			cancel()
-			if err == nil {
-				return
-			}
-			// SendContext already retries when possible. Don't bypass a remaining server delay.
-			if apiErr, ok := telegram.APIError(err); ok && apiErr.RetryAfter > 0 {
-				return
-			}
+			feedback.messageID = status.MessageID
 		}
-		if a.ctx.Err() != nil {
+		if markup == nil {
+			_ = feedback.send(a.ctx, a.bot)
 			return
 		}
-		// A stalled edit may have exhausted its entire deadline.
-		ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
-		defer cancel()
-		a.sendTextContext(ctx, chatID, text, "HTML", markup)
+		deferredFeedback = a.tryCacheFeedback(downloadCtx, urlKey, userID, pending.ExpiresAt, feedback, releaseCancel)
 	}
 	downloadCtx = withStatusReporter(downloadCtx, reporter)
 
