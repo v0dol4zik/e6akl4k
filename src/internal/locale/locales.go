@@ -146,6 +146,7 @@ var texts = map[string]map[string]string{
 	"command_adminlog": {"ru": "журнал администраторов", "en": "administrator audit"},
 	"command_id":       {"ru": "узнать Telegram ID", "en": "look up a Telegram ID"},
 
+	"admin_processed":   {"ru": "запрос обработан. результат здесь не показывается.", "en": "request processed. the result is not shown here."},
 	"admin_forbidden":   {"ru": "недостаточно прав.", "en": "insufficient permissions."},
 	"admin_usage":       {"ru": "использование: <code>{usage}</code>", "en": "usage: <code>{usage}</code>"},
 	"admin_invalid_id":  {"ru": "нужен положительный числовой Telegram ID.", "en": "a positive numeric Telegram ID is required."},

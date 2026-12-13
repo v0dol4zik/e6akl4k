@@ -63,6 +63,14 @@ func (a *app) handleErrorReportCallback(callback *tgbotapi.CallbackQuery) {
 	if a.store == nil || !a.isAdmin(callback.From.ID) {
 		return
 	}
+	// Only the configured operator chat also receives report buttons.
+	if !inOwnPrivateChat(callback.Message, callback.From.ID) {
+		chatID := a.errorReportChatID()
+		if chatID == 0 || callback.Message == nil || callback.Message.Chat == nil ||
+			callback.Message.Chat.IsPrivate() || callback.Message.Chat.ID != chatID {
+			return
+		}
+	}
 	action, id, ok := strings.Cut(strings.TrimPrefix(callback.Data, errorReportCallback), ":")
 	if !ok || id == "" || action == "noop" {
 		return

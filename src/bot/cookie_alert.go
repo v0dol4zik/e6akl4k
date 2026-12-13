@@ -279,13 +279,10 @@ func cookieCheckKeyboard(lang string) *tgbotapi.InlineKeyboardMarkup {
 
 // handleCookieCheck runs the same strict check as the monitor, without anonymous/cache fallback.
 func (a *app) handleCookieCheck(callback *tgbotapi.CallbackQuery) {
-	if !a.isAdmin(callback.From.ID) || a.downloader == nil || a.cookieLoginCheck == nil {
+	if !a.isAdmin(callback.From.ID) || !inOwnPrivateChat(callback.Message, callback.From.ID) || a.downloader == nil || a.cookieLoginCheck == nil {
 		return
 	}
 	chatID := callback.From.ID
-	if callback.Message != nil && callback.Message.Chat != nil {
-		chatID = callback.Message.Chat.ID
-	}
 	lang := a.langOrDefault(callback.From.ID)
 	if !a.beginUserDownload(callback.From.ID) {
 		a.sendText(chatID, locale.Text("user_download_active", lang), "", nil)

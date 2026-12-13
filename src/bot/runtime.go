@@ -148,6 +148,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	bot.Client = telegram.RetryClient{HTTPClient: bot.Client, Shutdown: ctx.Done()}
 	startMediaMetricsRecorder(ctx, state)
 	go state.runCleanup(ctx, cfg.CacheTTL, 10*time.Minute)
 	application := newAppWithServices(ctx, bot, dl, state, cfg)

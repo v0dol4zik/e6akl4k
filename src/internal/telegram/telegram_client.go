@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"strings"
@@ -81,6 +82,13 @@ func (body *cancelOnClose) Close() error {
 	return err
 }
 
+// RetryClient interrupts retry waits on shutdown, including calls to Send and
+// Request without a caller context. In-flight requests keep their own context.
+type RetryClient struct {
+	tgbotapi.HTTPClient
+	Shutdown <-chan struct{}
+}
+
 // The upstream API does not expose a request context. Copy its configuration
 // for this call so a cancellation never affects another request on the bot.
 type requestClient struct {
@@ -136,14 +144,20 @@ func checkUploadResponse(resp *http.Response) (*http.Response, error) {
 	return nil, apiErr
 }
 
-func botWithContext(ctx context.Context, bot *tgbotapi.BotAPI) *tgbotapi.BotAPI {
+func botWithContext(ctx context.Context, bot *tgbotapi.BotAPI) (*tgbotapi.BotAPI, <-chan struct{}) {
+	client, _ := bot.Client.(RetryClient)
 	copy := *bot
 	copy.Client = requestClient{ctx: ctx, base: bot.Client}
-	return &copy
+	return &copy, client.Shutdown
 }
 
-func waitRetry(ctx context.Context, delay time.Duration) error {
-	if ctx.Done() == nil {
+func waitRetry(ctx context.Context, shutdown <-chan struct{}, err error, attempt int) error {
+	delay, serverDelay := telegramRetryDelay(err, attempt)
+	// Keep the Telegram rejection and its parameters if no retry can fit.
+	if deadline, ok := ctx.Deadline(); serverDelay && (delay <= 0 || ok && time.Until(deadline) <= delay) {
+		return err
+	}
+	if ctx.Done() == nil && shutdown == nil {
 		telegramSleep(delay)
 		return nil
 	}
@@ -151,9 +165,24 @@ func waitRetry(ctx context.Context, delay time.Duration) error {
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return nil
+		return retryTimerErr(ctx, shutdown)
+	case <-shutdown:
+		return context.Canceled
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+}
+
+// The timer may win the select even when cancellation is already ready.
+func retryTimerErr(ctx context.Context, shutdown <-chan struct{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case <-shutdown:
+		return context.Canceled
+	default:
+		return nil
 	}
 }
 
@@ -164,7 +193,7 @@ func Send(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, er
 func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (tgbotapi.Message, error) {
 	var message tgbotapi.Message
 	var err error
-	bot = botWithContext(ctx, bot)
+	bot, shutdown := botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return message, err
@@ -176,7 +205,7 @@ func SendContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chat
 		if !retryableTelegramResponse(err, safeTelegramRetry(config)) || attempt+1 == telegramMaxAttempts {
 			return message, err
 		}
-		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+		if err := waitRetry(ctx, shutdown, err, attempt); err != nil {
 			return message, err
 		}
 	}
@@ -190,7 +219,7 @@ func Request(bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (*tgbotapi.APIResp
 func RequestContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.Chattable) (*tgbotapi.APIResponse, error) {
 	var response *tgbotapi.APIResponse
 	var err error
-	bot = botWithContext(ctx, bot)
+	bot, shutdown := botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return response, err
@@ -202,7 +231,7 @@ func RequestContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.C
 		if !retryableTelegramResponse(err, true) || attempt+1 == telegramMaxAttempts {
 			return response, err
 		}
-		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+		if err := waitRetry(ctx, shutdown, err, attempt); err != nil {
 			return response, err
 		}
 	}
@@ -212,7 +241,7 @@ func RequestContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.C
 func SendMediaGroupContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgbotapi.MediaGroupConfig) ([]tgbotapi.Message, error) {
 	var messages []tgbotapi.Message
 	var err error
-	bot = botWithContext(ctx, bot)
+	bot, shutdown := botWithContext(ctx, bot)
 	for attempt := 0; attempt < telegramMaxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return messages, err
@@ -226,7 +255,7 @@ func SendMediaGroupContext(ctx context.Context, bot *tgbotapi.BotAPI, config tgb
 		if !retryableTelegramResponse(err, false) || attempt+1 == telegramMaxAttempts {
 			return messages, err
 		}
-		if err := waitRetry(ctx, telegramRetryDelay(err, attempt)); err != nil {
+		if err := waitRetry(ctx, shutdown, err, attempt); err != nil {
 			return messages, err
 		}
 	}
@@ -272,13 +301,12 @@ func safeTelegramRetry(config tgbotapi.Chattable) bool {
 	}
 }
 
-func telegramRetryDelay(err error, attempt int) time.Duration {
+func telegramRetryDelay(err error, attempt int) (time.Duration, bool) {
 	if apiErr, ok := APIError(err); ok && apiErr.RetryAfter > 0 {
-		delay := time.Duration(apiErr.RetryAfter) * time.Second
-		if delay > 30*time.Second {
-			delay = 30 * time.Second
+		if int64(apiErr.RetryAfter) > math.MaxInt64/int64(time.Second) {
+			return 0, true // Cannot represent the full wait; do not retry.
 		}
-		return delay + time.Duration(rand.IntN(250))*time.Millisecond
+		return time.Duration(apiErr.RetryAfter) * time.Second, true
 	}
-	return time.Duration(1<<attempt)*time.Second + time.Duration(rand.IntN(250))*time.Millisecond
+	return time.Duration(1<<attempt)*time.Second + time.Duration(rand.IntN(250))*time.Millisecond, false
 }

@@ -263,7 +263,7 @@ func (a *app) handleBroadcastCommand(message *tgbotapi.Message, lang string) {
 // finished at once and a restart never replays it.
 func (a *app) handleNoticeConfirm(callback *tgbotapi.CallbackQuery) {
 	adminID := callback.From.ID
-	if a.store == nil || !a.isAdmin(adminID) {
+	if a.store == nil || !a.isAdmin(adminID) || !inOwnPrivateChat(callback.Message, adminID) {
 		return
 	}
 	lang := a.langOrDefault(adminID)
@@ -345,18 +345,18 @@ func (a *app) handleDirectNoticeCommand(message *tgbotapi.Message, lang string) 
 	}
 	id := strconv.FormatInt(target, 10)
 	if a.store.notificationsOff(a.ctx, target) {
-		a.sendText(chatID, locale.Text("notice_muted_one", lang, "id", id), "HTML", nil)
+		a.adminResult(message, "notice_muted_one", "id", id)
 		return
 	}
 	err := a.deliverNotice(n, target, notifyKeyboard(target, false, true, a.langOrDefault(target)))
 	switch {
 	case err == nil:
 		a.store.audit(a.ctx, message.From.ID, "msg", target, noticeExcerpt(n))
-		a.sendText(chatID, locale.Text("notice_sent_one", lang, "id", id), "HTML", nil)
+		a.adminResult(message, "notice_sent_one", "id", id)
 	case noticeUnreachable(err):
-		a.sendText(chatID, locale.Text("notice_unreachable_one", lang, "id", id), "HTML", nil)
+		a.adminResult(message, "notice_unreachable_one", "id", id)
 	default:
-		a.sendText(chatID, locale.Text("notice_failed", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
+		a.adminResult(message, "notice_failed", "error", html.EscapeString(err.Error()))
 	}
 }
 
@@ -392,7 +392,7 @@ func (a *app) takeNotice(key string, adminID int64) (pendingNotice, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	pending, ok := a.notices[key]
-	if !ok || pending.AdminID != adminID {
+	if !ok || pending.AdminID != adminID || pending.ChatID != adminID {
 		return pendingNotice{}, false
 	}
 	delete(a.notices, key)

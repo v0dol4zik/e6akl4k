@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -72,7 +74,8 @@ func TestTelegramRateLimitWaitObservesCancellation(t *testing.T) {
 						}
 						switch {
 						case attempts.Add(1) == 1:
-							fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":30}}`)
+							w.WriteHeader(http.StatusTooManyRequests)
+							fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":90}}`)
 						case method == "sendMediaGroup":
 							fmt.Fprint(w, `{"ok":true,"result":[{"message_id":1},{"message_id":2}]}`)
 						default:
@@ -109,12 +112,123 @@ func TestTelegramRateLimitWaitObservesCancellation(t *testing.T) {
 						if err := <-done; !errors.Is(err, context.Canceled) || attempts.Load() != 1 || time.Since(started) != 0 {
 							t.Fatalf("err=%v attempts=%d elapsed=%v; want immediate cancel without retry", err, attempts.Load(), time.Since(started))
 						}
-					} else if err := <-done; err != nil || attempts.Load() != 2 || time.Since(started) < 30*time.Second {
-						t.Fatalf("err=%v attempts=%d elapsed=%v; want successful retry after 30s", err, attempts.Load(), time.Since(started))
+					} else if err := <-done; err != nil || attempts.Load() != 2 || time.Since(started) != 90*time.Second {
+						t.Fatalf("err=%v attempts=%d elapsed=%v; want successful retry after 90s", err, attempts.Load(), time.Since(started))
 					}
 				})
 			})
 		}
+	}
+}
+
+func retryResponseBot(handler http.HandlerFunc) *tgbotapi.BotAPI {
+	bot := &tgbotapi.BotAPI{Token: "token", Client: handlerClient{handler: handler}}
+	bot.SetAPIEndpoint("https://telegram.test/bot%s/%s")
+	return bot
+}
+
+func TestTelegramRetryTimerBoundary(t *testing.T) {
+	// Exercise the timer-winning branch directly, without relying on select order.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := retryTimerErr(ctx, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("timer allowed retry after cancellation: %v", err)
+	}
+	shutdown := make(chan struct{})
+	close(shutdown)
+	if err := retryTimerErr(context.Background(), shutdown); !errors.Is(err, context.Canceled) {
+		t.Fatalf("timer allowed retry after shutdown: %v", err)
+	}
+}
+
+func TestTelegramRetryShutdown(t *testing.T) {
+	for _, method := range []string{"Send", "Request"} {
+		t.Run(method, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				app, stop := context.WithCancel(context.Background())
+				defer stop()
+				var calls int
+				bot := retryResponseBot(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":90}}`)
+				})
+				bot.Client = RetryClient{HTTPClient: bot.Client, Shutdown: app.Done()}
+				done := make(chan error, 1)
+				start := time.Now()
+				go func() {
+					var err error
+					if method == "Send" {
+						_, err = Send(bot, tgbotapi.NewMessage(10, "fixture"))
+					} else {
+						_, err = Request(bot, tgbotapi.NewCallback("id", "fixture"))
+					}
+					done <- err
+				}()
+				synctest.Wait()
+				stop()
+				if err := <-done; !errors.Is(err, context.Canceled) || calls != 1 || time.Since(start) != 0 {
+					t.Fatalf("calls=%d elapsed=%v err=%v", calls, time.Since(start), err)
+				}
+			})
+		})
+	}
+}
+
+func TestTelegramRetrySchedule(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		intervals []int
+		deadline  time.Duration
+		want      []time.Duration
+	}{
+		{"repeated", []int{90, 2, 45}, 0, []time.Duration{0, 90 * time.Second, 92 * time.Second}},
+		{"short deadline", []int{90}, 45 * time.Second, []time.Duration{0}},
+		{"equal deadline", []int{90}, 90 * time.Second, []time.Duration{0}},
+		{"extreme", []int{math.MaxInt}, time.Minute, []time.Duration{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.Background()
+				if tc.deadline > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+					defer cancel()
+				}
+				var calls []time.Duration
+				start := time.Now()
+				bot := retryResponseBot(func(w http.ResponseWriter, r *http.Request) {
+					calls = append(calls, time.Since(start))
+					w.WriteHeader(http.StatusTooManyRequests)
+					fmt.Fprintf(w, `{"ok":false,"error_code":429,"description":"slow down","parameters":{"retry_after":%d}}`, tc.intervals[min(len(calls), len(tc.intervals))-1])
+				})
+				_, err := SendContext(ctx, bot, tgbotapi.NewMessage(10, "fixture"))
+				apiErr, ok := APIError(err)
+				if !ok || apiErr.Code != 429 || apiErr.RetryAfter != tc.intervals[len(tc.intervals)-1] || CanFallbackToIndividual(err) {
+					t.Fatalf("err=%v code=%d retry_after=%d", err, apiErr.Code, apiErr.RetryAfter)
+				}
+				if !slices.Equal(calls, tc.want) || time.Since(start) != tc.want[len(tc.want)-1] {
+					t.Fatalf("calls=%v elapsed=%v want=%v", calls, time.Since(start), tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestTelegramRetryWithoutPositiveInterval(t *testing.T) {
+	for _, params := range []string{"", `,"parameters":{"retry_after":0}`, `,"parameters":{"retry_after":-1}`} {
+		var calls int
+		bot := retryResponseBot(func(w http.ResponseWriter, r *http.Request) {
+			calls++
+			fmt.Fprintf(w, `{"ok":false,"error_code":500,"description":"temporary"%s}`, params)
+		})
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			_, err := Send(bot, tgbotapi.NewEditMessageText(10, 20, "updated"))
+			if elapsed := time.Since(start); err == nil || calls != 3 || elapsed < 3*time.Second || elapsed >= 3500*time.Millisecond {
+				t.Fatalf("params=%s calls=%d elapsed=%v err=%v", params, calls, elapsed, err)
+			}
+		})
 	}
 }
 
@@ -123,8 +237,8 @@ func TestTelegramRetryAfterSupportsPointerError(t *testing.T) {
 	if !retryableTelegramResponse(err, false) {
 		t.Fatal("429 response was not retryable")
 	}
-	delay := telegramRetryDelay(err, 0)
-	if delay < 2*time.Second || delay >= 2250*time.Millisecond {
+	delay, serverDelay := telegramRetryDelay(err, 0)
+	if !serverDelay || delay != 2*time.Second {
 		t.Fatalf("retry delay=%s", delay)
 	}
 }
