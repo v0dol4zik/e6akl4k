@@ -108,3 +108,9 @@ Every `yt-dlp` process receives an isolated temporary copy of the current `cooki
 - ZIP archives are split automatically, but every individual file must still fit within Telegram's limit.
 - Large playlists use a producer/consumer pipeline: the next batch (10 tracks for individual files, about 700 MiB of audio for ZIP archives: 50 MP3 or 24 FLAC tracks) downloads while the current batch uploads, with at most two batches on disk. A bounded public-ID snapshot preserves YouTube positions, unavailable entries and duplicates without listing the playlist again per part. Within a part at most two source jobs use individual global slots; legacy previews use one original playlist process. Tracklist search uses the global lookup gate and checks the selected candidate's Telegram cache. The outer batch reserves twice its estimated audio size (`disk_budget.go`), with no nested reservation. Cancellation waits for the producer and all workers before releasing files and disk reservations.
 - Telegram `file_id` values belong to one bot and cannot be transferred to a different bot token.
+
+### Delivery recovery
+
+While a download update is pending, SQLite keeps the selection and Telegram-confirmed positions in `delivery_receipts`. The dispatcher serializes normal updates by owner. On restart a fresh handler can resume the selection without the original in-memory button key. It skips confirmed positions, not file IDs, so intentional repetitions survive. A successful group or ZIP acknowledges its positions together. Completing or discarding the update removes its receipt. A manual cancellation completes the update and is not a request to resume.
+
+This is not exactly-once transport. If Telegram delivered a file but no response arrived, or the process died before the receipt became durable, the unconfirmed position may be retried. Playlist changes at the upstream source can also affect positions without a saved playlist snapshot.

@@ -176,6 +176,12 @@ CREATE TABLE IF NOT EXISTS telegram_updates (
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS delivery_receipts (
+ update_id INTEGER PRIMARY KEY REFERENCES telegram_updates(update_id) ON DELETE CASCADE,
+ receipt BLOB NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS clear_finished_receipts AFTER UPDATE OF status ON telegram_updates
+WHEN NEW.status='done' BEGIN DELETE FROM delivery_receipts WHERE update_id=NEW.update_id; END;
 CREATE TABLE IF NOT EXISTS admins (
   user_id INTEGER PRIMARY KEY,
   added_by INTEGER NOT NULL,
