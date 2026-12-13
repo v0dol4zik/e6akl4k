@@ -111,11 +111,7 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 	// finished files independently can otherwise block the earlier ordered track.
 	var largest, second int64
 	for _, item := range items {
-		seconds := item.Preview.DurationSeconds
-		if seconds <= 0 {
-			seconds = averageTrackSeconds
-		}
-		size := estimateAudioSize(seconds, format, quality)
+		size := a.downloader.trackReservation(item.Preview.DurationSeconds, format, quality)
 		if size > largest {
 			second, largest = largest, size
 		} else if size > second {
@@ -133,6 +129,9 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 		item := items[i]
 		if cached, ok := a.cachedResult(ctx, item, format, quality); ok {
 			return preparedTrack{results: []downloadResult{cached}}
+		}
+		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
+			return preparedTrack{results: []downloadResult{result}}
 		}
 		results, err := a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
 			slot, err := admission.acquire(ctx, a, nil, format, quality)

@@ -16,11 +16,11 @@ type playlistTrack struct {
 // playlist later. Missing/private entries retain their position and fail alone.
 func youtubePlaylistSnapshot(rawURL string, info *mediaInfo) []playlistTrack {
 	host := sourceHost(rawURL)
-	if host != "youtu.be" && host != "youtube.com" && !strings.HasSuffix(host, ".youtube.com") || len(info.Entries) > maxExportTracks {
+	if host != "youtu.be" && host != "youtube.com" && !strings.HasSuffix(host, ".youtube.com") {
 		return nil
 	}
-	tracks := make([]playlistTrack, len(info.Entries))
-	for i, entry := range info.Entries {
+	tracks := make([]playlistTrack, min(len(info.Entries), maxExportTracks))
+	for i, entry := range info.Entries[:len(tracks)] {
 		if entry == nil {
 			continue
 		}
@@ -31,6 +31,47 @@ func youtubePlaylistSnapshot(rawURL string, info *mediaInfo) []playlistTrack {
 		}
 	}
 	return tracks
+}
+
+func hasPlaylistSnapshot(preview mediaPreview, start, end int) bool {
+	return start >= 1 && end >= start && end <= len(preview.PlaylistSnapshot)
+}
+
+func (track playlistTrack) item(direct bool) pendingURL {
+	rawURL := "https://www.youtube.com/watch?v=" + track.ID
+	return pendingURL{URL: rawURL, Preview: mediaPreview{URL: rawURL, SourceID: track.ID, Title: track.Title, Artist: track.Artist,
+		DurationSeconds: track.Seconds, Duration: secondsToHMS(track.Seconds), Extractor: "youtube", TrackCount: 1, direct: direct}}
+}
+
+func (a *app) oversizedSnapshotTracks(ctx context.Context, pending pendingURL, start, end int, format, quality string) []downloadResult {
+	if !hasPlaylistSnapshot(pending.Preview, start, end) {
+		return nil
+	}
+	var results []downloadResult
+	for position := start; position <= end; position++ {
+		track := pending.Preview.PlaylistSnapshot[position-1]
+		if track.ID == "" {
+			continue
+		}
+		item := track.item(a.cfg.YouTubeSingleExtract)
+		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
+			// A measured file that already fits wins over a rough estimate.
+			if _, cached := a.cachedPlaylistResult(ctx, pending, item, format, quality); !cached {
+				result.Position = position
+				results = append(results, result)
+			}
+		}
+	}
+	return results
+}
+
+// If every selected track is known to be too large, skip the ZIP/individual choice.
+func (a *app) playlistSelectionOversized(pending pendingURL, format, quality string) bool {
+	if !pending.Preview.IsPlaylist || len(pending.Batch) > 0 {
+		return false
+	}
+	start, count := max(pending.RangeStart, 1), selectedTrackCount(pending)
+	return count > 0 && len(a.oversizedSnapshotTracks(a.ctx, pending, start, start+count-1, format, quality)) == count
 }
 
 func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, queued func(int)) ([]downloadResult, error) {
@@ -45,11 +86,13 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 			results[i] = downloadResult{Title: track.Title, Error: locale.Text("playlist_track_unavailable", lang)}
 			continue
 		}
-		rawURL := "https://www.youtube.com/watch?v=" + track.ID
-		preview := mediaPreview{URL: rawURL, SourceID: track.ID, Title: track.Title, Artist: track.Artist, DurationSeconds: track.Seconds, Duration: secondsToHMS(track.Seconds), Extractor: "youtube", TrackCount: 1, direct: a.cfg.YouTubeSingleExtract}
-		item := pendingURL{URL: rawURL, Preview: preview}
+		item := track.item(a.cfg.YouTubeSingleExtract)
 		if cached, ok := a.cachedPlaylistResult(ctx, pending, item, format, quality); ok {
 			results[i] = cached
+			continue
+		}
+		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
+			results[i] = result
 			continue
 		}
 		items = append(items, item)

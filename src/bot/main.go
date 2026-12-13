@@ -514,7 +514,7 @@ func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang 
 		}
 		return a.sendText(chatID, text, parseMode, markup)
 	}
-	if pending, ok := a.getURL(urlKey, userID, chatID); ok && needsDeliveryChoice(pending) {
+	if pending, ok := a.getURL(urlKey, userID, chatID); ok && needsDeliveryChoice(pending) && !a.playlistSelectionOversized(pending, format, quality) {
 		prompt := locale.Text("choose_delivery", lang)
 		if len(pending.Batch) > 0 {
 			prompt = locale.Text("choose_delivery_batch", lang, "count", strconv.Itoa(len(pending.Batch)))
@@ -694,6 +694,21 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			return
 		}
 	}
+	var earlyOversized []downloadResult
+	playlistStart := max(pending.RangeStart, 1)
+	playlistCount := selectedTrackCount(pending)
+	playlistEnd := playlistStart + playlistCount - 1
+	if pending.Preview.IsPlaylist {
+		earlyOversized = a.oversizedSnapshotTracks(downloadCtx, pending, playlistStart, playlistEnd, format, quality)
+		if len(earlyOversized) > 0 && len(earlyOversized) == playlistCount {
+			historyStatus = "too_large"
+			a.offerLighterFormats(chatID, userID, earlyOversized, format, quality, pending.Delivery, lang, nil)
+			return
+		}
+		if len(earlyOversized) > 0 {
+			a.sendText(chatID, locale.Text("playlist_size_preflight", lang, "count", strconv.Itoa(len(earlyOversized)), "format", formatName(format, quality), "limit", humanSize(a.fileLimit(), lang)), "", nil)
+		}
+	}
 	if batchedPlaylistDelivery(pending, format, quality) {
 		var report deliveryReport
 		var batchErr error
@@ -738,11 +753,12 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	var trackStarted, lastProgress time.Time
 	reporter.stage(locale.Text("stage_source", lang))
-	results, err := a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, func(position int) {
+	queued := func(position int) {
 		if status != nil {
 			a.editStatusMessage(status, locale.Text("queued", lang, "position", strconv.Itoa(position)))
 		}
-	}, func(current, total int) {
+	}
+	progress := func(current, total int) {
 		if trackStarted.IsZero() {
 			trackStarted = time.Now()
 		}
@@ -762,7 +778,13 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		if _, err := telegram.Send(a.bot, edit); err != nil {
 			log.Printf("Не удалось обновить прогресс загрузки: %v", err)
 		}
-	})
+	}
+	var results []downloadResult
+	if len(earlyOversized) > 0 {
+		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter)
+	} else {
+		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
+	}
 	if err != nil {
 		historyError = err.Error()
 		if errors.Is(err, context.Canceled) {
@@ -867,6 +889,9 @@ func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, 
 // its files never pile up on disk; each batch waits for an archive slot of its own.
 func (a *app) downloadAndSendPlaylistZIPs(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, reporter *statusReporter) (deliveryReport, error) {
 	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistZIPBatchSize(format, quality), func(batch playlistPart, results []downloadResult) (deliveryReport, error) {
+		if allFailed(results) {
+			return a.sendZIPArchives(chatID, results, format, lang, &batch, reporter)
+		}
 		_, releaseArchive, err := a.archives.AcquireNotify(ctx, func(position int) {
 			reporter.stage(locale.Text("archive_queued", lang, "position", strconv.Itoa(position)))
 		})
@@ -914,7 +939,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 		for batchStart := start; batchStart <= end; batchStart += size {
 			batchEnd := min(batchStart+size-1, end)
 			part := playlistPart{start: batchStart, end: batchEnd, last: end}
-			release, err := a.disk.acquire(pipelineCtx, diskBatchFactor*estimateSelectionBytes(pending.Preview, batchStart, batchEnd, format, quality), func() {
+			release, err := a.disk.acquire(pipelineCtx, diskBatchFactor*a.downloader.playlistReservation(pending.Preview, batchStart, batchEnd, format, quality), func() {
 				reporter.stage(locale.Text("disk_wait", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
 			})
 			if err != nil {
@@ -1197,6 +1222,14 @@ func (a *app) runDownloadRangeQueuedWithPreview(ctx context.Context, url, format
 }
 
 func (a *app) downloadRangeInSlot(ctx context.Context, url, format, quality string, start, end int, preview mediaPreview, queued func(int), progress downloadProgress) ([]downloadResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if start == 0 && end == 0 {
+		if result, oversized := a.downloader.oversizedPreview(pendingURL{URL: url, Preview: preview}, format, quality); oversized {
+			return []downloadResult{result}, nil
+		}
+	}
 	started := time.Now()
 	_, release, err := a.downloads.AcquireNotify(ctx, queued)
 	logMediaStageContext(ctx, "download_queue", sourceHost(url), started, 0, err == nil, "format", format, "quality", quality)

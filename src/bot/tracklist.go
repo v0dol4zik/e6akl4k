@@ -35,7 +35,7 @@ func (a *app) downloadPlaylistRange(ctx context.Context, pending pendingURL, for
 		reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position)))
 	}
 	if !searchedTracklist(pending.Preview) {
-		if start >= 1 && end >= start && len(pending.Preview.PlaylistSnapshot) == pending.Preview.TrackCount && end <= len(pending.Preview.PlaylistSnapshot) {
+		if hasPlaylistSnapshot(pending.Preview, start, end) {
 			return a.downloadSnapshotRange(ctx, pending, format, quality, lang, start, end, queued)
 		}
 		return a.runDownloadRangeQueuedWithPreview(ctx, pending.URL, format, quality, start, end, pending.Preview, queued, nil)

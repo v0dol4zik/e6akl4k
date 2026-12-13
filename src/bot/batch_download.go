@@ -40,13 +40,7 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 	prepared := make([]preparedTrack, len(unique))
 	var reservation int64
 	for _, item := range unique {
-		seconds := item.Preview.DurationSeconds
-		if seconds <= 0 {
-			seconds = averageTrackSeconds
-		}
-		if seconds <= a.downloader.maxDurationFor(format, quality) {
-			reservation += diskBatchFactor * estimateAudioSize(seconds, format, quality)
-		}
+		reservation += diskBatchFactor * a.downloader.trackReservation(item.Preview.DurationSeconds, format, quality)
 	}
 	// Reserve the whole album before starting. Per-track waits while retaining
 	// finished files could otherwise wait on this request's own reservation.
@@ -66,6 +60,10 @@ func (a *app) downloadConcurrentWithReservation(ctx context.Context, items []pen
 	var admission trackAdmission
 	run := func(i int) {
 		item := unique[i]
+		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
+			prepared[i].results = []downloadResult{result}
+			return
+		}
 		prepared[i].results, prepared[i].err = a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
 			slot, err := admission.acquire(ctx, a, queued, format, quality)
 			if err != nil {

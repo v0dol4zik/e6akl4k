@@ -496,6 +496,10 @@ var texts = map[string]map[string]string{
 		"ru": "[{idx}/{total}] файл не найден: {name}",
 		"en": "[{idx}/{total}] file not found: {name}",
 	},
+	"playlist_size_preflight": {
+		"ru": "треков, которые по оценке не влезут в лимит Telegram {limit} в {format}: {count}. пропускаю их и продолжаю с остальными.",
+		"en": "skipping {count} track(s) in {format}: they are estimated to exceed the Telegram limit of {limit}. continuing with the rest of the selection.",
+	},
 	"too_large_track": {
 		"ru": "<b>{title}</b> · {duration}\nв {format} это {size} — больше лимита Telegram {limit}.",
 		"en": "<b>{title}</b> · {duration}\nin {format} it is {size}, over the Telegram limit of {limit}.",

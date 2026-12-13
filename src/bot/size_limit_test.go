@@ -254,3 +254,72 @@ func TestMediaGroupEnd(t *testing.T) {
 		t.Fatalf("large files split by bytes: %s", got)
 	}
 }
+
+func TestOversizedChannelSelectionDoesNotWaitForDiskOrDownload(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.cfg.TelegramAPIURL = "http://telegram.test"
+	h.app.cfg.MaxFileSize = 500 << 20
+	h.app.downloader.maxFileSize = h.app.cfg.MaxFileSize
+	h.app.errorReports = newErrorReporter(777)
+	h.app.disk = newDiskBudget(func() (int64, error) {
+		t.Error("an oversized-only selection must not reserve disk")
+		return 0, nil
+	}, 1)
+	h.app.disk.timeout = 0
+	_, release, err := h.app.downloads.Acquire(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	const channel = "https://www.youtube.com/channel/UCtxO-aFl86yIVdRGHWHwYtw"
+	const videoID = "aaaaaaaaaaa"
+	key, err := h.app.storeURL(pendingURL{URL: channel, UserID: 10, ChatID: 10, RangeStart: 2, RangeEnd: 2,
+		Preview: mediaPreview{IsPlaylist: true, TrackCount: 3, PlaylistSnapshot: []playlistTrack{
+			{ID: "bbbbbbbbbbb", Title: "Short", Seconds: 180}, {ID: videoID, Title: "Long album", Seconds: 5522}, {ID: "ccccccccccc", Title: "Another", Seconds: 180},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.startDownload(10, 10, key, "flac", "best", "en", nil)
+	offer, retryKey := h.lighterOffer(t, h.snapshot())
+	if !strings.Contains(offer.text, "1:32:02") || !strings.Contains(offer.text, "662.6") || !strings.Contains(offer.text, "500.0") {
+		t.Fatalf("unexpected notice: %s", offer.text)
+	}
+	retry, ok := h.app.getURL(retryKey, 10, 10)
+	if !ok || retry.URL != "https://www.youtube.com/watch?v="+videoID {
+		t.Fatalf("retry = %+v, exists=%t", retry, ok)
+	}
+	if got := len(h.app.errorReports.queue); got != 0 {
+		t.Fatalf("queued %d operator error reports", got)
+	}
+}
+
+func TestPlaylistReservesDiskOnlyForSnapshotTracksThatMayFit(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.downloader.maxFileSize = 500 << 20
+	const longID = "aaaaaaaaaaa"
+	const shortID = "bbbbbbbbbbb"
+	p := pendingURL{URL: "https://www.youtube.com/playlist?list=PL123", Delivery: "individual", RangeEnd: 3,
+		Preview: mediaPreview{IsPlaylist: true, TrackCount: 3, PlaylistSnapshot: []playlistTrack{
+			{ID: longID, Title: "Long", Seconds: 5522}, {ID: shortID, Title: "Short", Seconds: 180}, {Title: "Unavailable"},
+		}},
+	}
+	if err := h.state.putCachedAudio(context.Background(), cachedAudio{Key: sourceCacheKey("youtube", shortID, "flac", "best"), FileID: "short-flac", Format: "flac", Quality: "best"}); err != nil {
+		t.Fatal(err)
+	}
+	// The short track fits this budget, but a reservation for the long track would fail.
+	h.app.disk = newDiskBudget(func() (int64, error) { return 64 << 20, nil }, 0)
+	h.app.disk.timeout = 0
+	var calls int
+	report, err := h.app.downloadPlaylistBatches(context.Background(), p, "flac", "best", "en", nil, 3, func(_ playlistPart, results []downloadResult) (deliveryReport, error) {
+		calls++
+		if len(results) != 3 || !results[0].TooLarge || results[0].Position != 1 || results[1].Cached == nil || results[2].Error == "" {
+			t.Fatalf("unexpected results: %+v", results)
+		}
+		return deliveryReport{Delivered: 1, Failed: 2, TooLarge: tooLargeResults(results)}, nil
+	})
+	if err != nil || calls != 1 || report.Delivered != 1 {
+		t.Fatalf("report=%+v calls=%d err=%v", report, calls, err)
+	}
+}

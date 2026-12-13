@@ -25,6 +25,26 @@ func (e fileTooLargeError) Error() string {
 	return fmt.Sprintf("«%s» — %s: больше лимита Telegram %s", e.Result.Title, humanSize(e.Result.Size, locale.Default), humanSize(e.Limit, locale.Default))
 }
 
+// The same conservative estimate drives admission, disk reservation and the
+// downloader. Unknown durations still get a metadata probe before transfer.
+func (d *downloader) markOversized(result *downloadResult, format, quality string) bool {
+	if d == nil || d.maxFileSize <= 0 || result.DurationSeconds <= 0 || result.DurationSeconds <= d.maxDurationFor(format, quality) {
+		return false
+	}
+	result.TooLarge = true
+	result.Size = estimateAudioSize(result.DurationSeconds, format, quality)
+	result.Error = fmt.Sprintf("«%s» — %s: в %s это около %s, больше лимита Telegram %s.", result.Title, result.Duration, strings.ToUpper(format), humanSize(result.Size, locale.Default), humanSize(d.maxFileSize, locale.Default))
+	return true
+}
+
+func (d *downloader) oversizedPreview(item pendingURL, format, quality string) (downloadResult, bool) {
+	p := item.Preview
+	result := downloadResult{URL: item.URL, Title: firstNonEmpty(p.Title, "Unknown"), Artist: p.Artist,
+		Duration: firstNonEmpty(p.Duration, secondsToHMS(p.DurationSeconds)), DurationSeconds: p.DurationSeconds, Quality: quality}
+	oversized := !p.IsPlaylist && d.markOversized(&result, format, quality)
+	return result, oversized
+}
+
 // lighterOptions lists the download options lighter than format:quality whose estimated size for a
 // track of the given length stays safely under limit. Without a known length every lighter option is
 // offered.

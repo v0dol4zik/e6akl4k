@@ -26,7 +26,6 @@ import (
 	"unicode"
 
 	"musicbot/src/internal/extractors"
-	"musicbot/src/internal/locale"
 )
 
 const (
@@ -582,7 +581,6 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		return nil, err
 	}
 
-	maxDuration := d.maxDurationFor(format, quality)
 	results := make([]downloadResult, selectionCount)
 	selected := make([]int, 0, selectionCount)
 	for original := start; original <= end; original++ {
@@ -594,10 +592,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		}
 		title, artist, duration := entry.resultMetadata()
 		results[i] = downloadResult{Title: title, Artist: artist, Duration: duration, Session: session, Quality: quality, CacheKey: sourceCacheKey(firstNonEmpty(entry.Extractor, entry.ExtractorKey, entry.IEKey), entry.ID, format, quality), URL: entry.pageURL(), DurationSeconds: int(entry.Duration)}
-		if entry.Duration > 0 && int(entry.Duration) > maxDuration {
-			estimate := estimateAudioSize(int(entry.Duration), format, quality)
-			results[i].TooLarge, results[i].Size = true, estimate
-			results[i].Error = fmt.Sprintf("«%s» — %s: в %s это около %s, больше лимита Telegram %s.", title, secondsToHMS(int(entry.Duration)), strings.ToUpper(format), humanSize(estimate, locale.Default), humanSize(d.maxFileSize, locale.Default))
+		if d.markOversized(&results[i], format, quality) {
 			continue
 		}
 		selected = append(selected, original)
@@ -630,10 +625,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 		}
 		if probeErr == nil && fresh != nil {
 			results[0].applyManifest(*fresh, format, quality)
-			if fresh.Duration > float64(maxDuration) {
-				results[0].TooLarge = true
-				results[0].Size = estimateAudioSize(int(fresh.Duration), format, quality)
-				results[0].Error = "Превышен допустимый размер трека"
+			if d.markOversized(&results[0], format, quality) {
 				return results, nil
 			}
 		}

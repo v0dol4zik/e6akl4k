@@ -106,6 +106,30 @@ func estimateSelectionBytes(preview mediaPreview, start, end int, format, qualit
 	return total
 }
 
+// Snapshots use stable video IDs and reject known oversize tracks before transfer.
+// Don't reserve space for those tracks (or for unavailable snapshot entries).
+func (d *downloader) playlistReservation(preview mediaPreview, start, end int, format, quality string) int64 {
+	if !hasPlaylistSnapshot(preview, start, end) {
+		return estimateSelectionBytes(preview, start, end, format, quality)
+	}
+	var bytes int64
+	for _, track := range preview.PlaylistSnapshot[start-1 : end] {
+		if track.ID != "" {
+			bytes += d.trackReservation(track.Seconds, format, quality)
+		}
+	}
+	return bytes
+}
+
+func (d *downloader) trackReservation(seconds int, format, quality string) int64 {
+	if seconds <= 0 {
+		seconds = averageTrackSeconds
+	} else if d.maxFileSize > 0 && seconds > d.maxDurationFor(format, quality) {
+		return 0
+	}
+	return estimateAudioSize(seconds, format, quality)
+}
+
 // playlistZIPBatchSize is the number of tracks downloaded and packed per ZIP batch: as many
 // average tracks as fit in playlistZIPBatchBytes, from playlistBatchTracks to
 // playlistZIPBatchTracks, so a lossless batch takes about as much disk as an MP3 one.
