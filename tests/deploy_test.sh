@@ -6,6 +6,8 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 fixture="$(mktemp -d)"
 trap 'find "$fixture" -name .deploy -type d -exec chmod 0700 {} \;; rm -rf -- "$fixture"' EXIT
 mkdir "$fixture/bin"
+export REAL_SQLITE
+REAL_SQLITE=$(command -v sqlite3)
 export PATH="$fixture/bin:$PATH" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 unset MUSICBOT_IMAGE
 printf -v old 'sha256:%064x' 1
@@ -20,6 +22,13 @@ set -eu
 state="$SIM/project/.deploy"
 if [[ -d "$state" ]]; then chmod 0700 "$state"; fi
 trap 'if [[ -d "$state" ]]; then chmod 000 "$state"; fi' EXIT
+if [[ "$1" == find && ${FAULT:-} == scan && "$2" == "$SIM/project/cache" ]]; then exit 13; fi
+if [[ "$1" == find && ${FAULT:-} == state-scan && "$2" == "$state" ]]; then exit 13; fi
+if [[ "$1" == test && $2 == -e && ${FAULT:-} == probe ]]; then exit 13; fi
+if [[ "$1" == sqlite3 && ${FAULT:-} == terminate && ${!#} == '.backup '* ]]; then
+  kill -TERM "$PPID"
+fi
+if [[ "$1" == ln && ${FAULT:-} == publish ]]; then exit 13; fi
 if [[ "$1" == mv && -e "$SIM/fail-state-commit" ]]; then exit 13; fi
 "$@"
 MOCK
@@ -29,7 +38,12 @@ set -euo pipefail
 image_id() { [[ "$1" != */* ]] && cat -- "$SIM/images/$1"; }
 case "$1 $2" in
   'compose version') exit 0 ;;
-  'image inspect') image_id "${!#}"; exit ;;
+  'image inspect')
+    if [[ ${4:-} == '{{json .Config}}' ]]; then
+      echo '{"WorkingDir":"/app","Env":["XDG_DATA_HOME=/app/cache"]}'
+      exit
+    fi
+    image_id "${!#}"; exit ;;
   'image tag') image_id "$3" > "$SIM/images/$4"; exit ;;
 esac
 if [[ "$1" == inspect ]]; then
@@ -38,6 +52,22 @@ if [[ "$1" == inspect ]]; then
   running=true health=${live[2]}
   if [[ "$health" == stopped ]]; then running=false; health=none; fi
   case "$3" in
+    *'.Mounts'*)
+      [[ ${FAULT:-} != inspect ]] || exit 13
+      jq -n --arg root "$SIM/project" --arg fault "${FAULT:-}" '{
+        Config:{Env:["XDG_DATA_HOME=/app/cache"], WorkingDir:"/app"}, Tmpfs:{"/tmp":""},
+        Mounts:(["cache","downloads"] | map({Type:"bind",Source:($root+"/"+.),Destination:("/app/"+.)}))
+      } | if $fault=="wrong-source" or $fault=="stopped-source" then .Mounts[0].Source=($root+"/other")
+          elif $fault=="wrong-target" then .Mounts[0].Destination="/elsewhere"
+          elif $fault=="nested" then .Mounts+=[{Type:"volume",Destination:"/app/cache/musicbot.db"}]
+          elif $fault=="tmpfs" then .Tmpfs["/app/cache"]=""
+          elif $fault=="no-env" then del(.Config.Env)
+          elif $fault=="no-mounts" then del(.Mounts)
+          elif $fault=="workdir" then .Config.WorkingDir="/other"
+          elif $fault=="duplicate" then .Config.Env+=["XDG_DATA_HOME=/app/cache"]
+          elif $fault=="relative" then .Config.Env+=["DATABASE_PATH=./downloads/../cache//musicbot.db"]
+          elif $fault=="existing-env" then .Config.Env=["XDG_DATA_HOME=", "DOWNLOAD_DIR=downloads"]
+          else . end' ;;
     '{{.Config.Image}}') echo "${live[0]}" ;;
     '{{.Image}}') echo "${live[1]}" ;;
     '{{.State.Running}}') echo "$running" ;;
@@ -52,11 +82,15 @@ fi
 shift 5
 case "$1" in
   config)
-    if [[ -f "$SIM/compose-environment" ]]; then
-      jq -n --slurpfile env "$SIM/compose-environment" '{services:{music_bot:{environment:$env[0]}}}'
-    else
-      printf '%s\n' '{"services":{"music_bot":{"environment":{}}}}'
-    fi
+    env_file="$SIM/compose-environment"
+    if [[ ! -f $env_file ]]; then echo '{}' > "$env_file"; fi
+    jq -n --arg root "$SIM/project" --arg fault "${FAULT:-}" --slurpfile env "$env_file" '{services:{music_bot:{
+      environment:$env[0], volumes:["cache","downloads"] | map({type:"bind",source:($root+"/"+.),target:("/app/"+.)})
+    }}} | .services.music_bot.volumes |= (
+      if $fault=="compose-source" then .[0].source=($root+"/other")
+      elif $fault=="compose-nested" then .+=[{type:"volume",target:"/app/cache/sub"}]
+      elif $fault=="compose-parent" then .+=[{type:"volume",target:"/app"}]
+      else . end)'
     ;;
   build)
     printf '%s\n' "$MUSICBOT_IMAGE" >> "$SIM/builds"
@@ -66,6 +100,8 @@ case "$1" in
     [[ "$BUILD_FAIL" == no ]]
     ;;
   ps)
+    [[ ${FAULT:-} != daemon ]] || exit 13
+    if [[ ${FAULT:-} == all-ps && $2 == --all ]]; then exit 13; fi
     if [[ -s "$SIM/live" ]]; then
       mapfile -t live < "$SIM/live"
       if [[ ${live[2]} != stopped || " $* " == *' --all '* ]]; then echo fixture-container; fi
@@ -89,18 +125,45 @@ printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture/bin/sleep"
 cat > "$fixture/bin/sqlite3" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
-printf '%s\n' "$1" >> "$SIM/database-checked"
-case "$2" in
-  'PRAGMA quick_check') printf 'ok\n' ;;
-  ".backup "*) path=${2#*.backup }; path=${path:1:-1}; cp -- "$1" "$path" ;;
-  *) exit 99 ;;
+[[ " $* " == *" -readonly "* ]] || exit 14
+case "${!#}" in
+  'PRAGMA quick_check')
+    if [[ ${FAULT:-} == vanished ]]; then rm -- "$6"; fi ;;
+  '.backup '*)
+    case "${FAULT:-}" in
+      create) exit 13 ;;
+      empty) exit 0 ;;
+      invalid|sidecar)
+        "$REAL_SQLITE" "$@"
+        path=${!#}; path=${path#*.backup }; path=${path:1:-1}
+        if [[ $FAULT == sidecar ]]; then echo incomplete > "$path-wal"; exit 0; fi
+        printf 'not SQLite' > "$path"
+        exit 0 ;;
+    esac ;;
+  'PRAGMA integrity_check')
+    case "${FAULT:-}" in
+      corrupt) echo 'corrupt'; exit 0 ;;
+      malformed) printf 'ok\nextra\n'; exit 0 ;;
+      check-error) echo ok; exit 13 ;;
+    esac ;;
 esac
+exec "$REAL_SQLITE" "$@"
+MOCK
+# Repeated simulated releases need distinct seconds, except in the collision test.
+cat > "$fixture/bin/date" <<'MOCK'
+#!/usr/bin/env bash
+set -eu
+if [[ ${FAULT:-} == collision ]]; then echo 20000101T000000Z; exit; fi
+echo x >> "$SIM/ticks"
+printf '20260101T%06dZ\n' "$(wc -l < "$SIM/ticks")"
 MOCK
 chmod +x "$fixture/bin/"*
 
 setup() {
   export SIM="$fixture/$1" RELEASE=healthy RECOVERY=healthy BUILD_FAIL=no
+  unset FAULT
   project="$SIM/project"
+  db="$project/cache/musicbot.db"
   state="$project/.deploy"
   mkdir -p "$SIM/images" "$project/cache" "$project/downloads"
   cp -- "$root"/deploy*.sh "$root/rollback.sh" "$root/docker-compose.yml" "$project/"
@@ -110,7 +173,13 @@ setup() {
   printf '%s\n' "$new" | tee "$SIM/images/$new" > "$SIM/images/fixture:new"
   printf '%s\n' "$stale" | tee "$SIM/images/$stale" > "$SIM/images/fixture:running"
 }
+seed_database() {
+  "$REAL_SQLITE" "$1" "CREATE TABLE users(user_id INTEGER PRIMARY KEY, language TEXT);
+    CREATE TABLE counters(name TEXT PRIMARY KEY, value INTEGER);
+    INSERT INTO users VALUES(42,'ru'); INSERT INTO counters VALUES('tracks',7);"
+}
 seed_history() {
+  seed_database "$db"
   mkdir "$state"
   printf 'fixture:running\n' > "$state/current-image"
   printf 'fixture:old\n' > "$state/previous-image"
@@ -249,6 +318,7 @@ git -C "$project" add .
 git -C "$project" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
 run deploy
 (( rc == 0 )) || fail 'first local build failed'
+seed_database "$db"
 first=$(tail -n 1 "$SIM/builds")
 first_id=$(docker image inspect "$first")
 [[ "$first" != *-dirty-* ]] || fail 'ignored files made a clean build dirty'
@@ -281,15 +351,137 @@ expect_live "$last_id" healthy
 [[ $(docker image inspect "$last") == "$last_id" ]] || fail 'failed build overwrote a deployed image'
 [[ $(sudo cat "$state/images" 2>/dev/null || true) == "$state_before" ]] || fail 'failed build changed state'
 
-setup custom-database
-printf '%s\n' '{"DATABASE_PATH":"cache/custom.db"}' > "$SIM/compose-environment"
-printf 'database fixture\n' > "$project/cache/custom.db"
+expect_restore() {
+  local files=("$project"/backups/musicbot-*.db) restored="$SIM/restore/musicbot.db" data
+  if (( rc != 0 || ${#files[@]} != 1 )) || [[ ! -s ${files[0]} ]]; then fail 'missing backup'; return; fi
+  [[ $(find "$project/backups" -mindepth 1) == "${files[0]}" ]] || fail 'temporary files remain'
+  [[ $(stat -c %a "${files[0]}") == 600 ]] || fail 'wrong backup permissions'
+  [[ $(stat -c %h "${files[0]}") == 1 ]] || fail 'temporary link remains'
+  mkdir "$SIM/restore"
+  cp -- "${files[0]}" "$restored"
+  data=$("$REAL_SQLITE" -readonly "$restored" 'PRAGMA integrity_check; SELECT user_id,language FROM users; SELECT name,value FROM counters;') || fail 'restore failed'
+  [[ $data == "ok"$'\n42|ru\ntracks|'"$1" ]] || fail 'wrong restored data'
+}
+
+setup "custom database's project"
+db="$project/cache/custom ?#%2F.db"
+printf '%s\n' '{"DATABASE_PATH":"cache/custom ?#%2F.db"}' > "$SIM/compose-environment"
+seed_database "$db"
+before=$(stat -c '%i %a' "$db"; sha256sum "$db")
 run deploy fixture:new
-(( rc == 0 )) || fail 'deployment with a custom database failed'
-grep -Fxq "$project/cache/custom.db" "$SIM/database-checked" || fail 'custom database was not checked'
-if ! compgen -G "$project/backups/musicbot-*.db" >/dev/null; then
-  fail 'custom database was not backed up'
-fi
+expect_restore 7
+[[ $(stat -c '%i %a' "$db"; sha256sum "$db") == "$before" ]] || fail 'changed source file'
+
+setup 'double "quote" and \backslash ?#%2F $(false)'
+db="$project/cache/it's a \"quoted\" \\file ?#%25.db"
+jq -n --arg path "cache/${db##*/}" '{DATABASE_PATH:$path}' > "$SIM/compose-environment"
+seed_database "$db"
+run deploy fixture:new
+expect_restore 7
+
+for variant in relative existing-env; do
+  setup "$variant"
+  export FAULT="$variant"
+  printf '%s\n' fixture:old "$old" stopped > "$SIM/live"
+  if [[ $variant == existing-env ]]; then
+    echo '{"DATABASE_PATH":"downloads/musicbot.db"}' > "$SIM/compose-environment"
+    db="$project/downloads/musicbot.db"
+  fi
+  seed_database "$db"
+  run deploy fixture:new
+  expect_restore 7
+done
+
+setup effective-environment
+printf 'DATABASE_PATH=cache/ignored.db\n' >> "$project/.env"
+printf '%s\n' '{"XDG_DATA_HOME":"", "DOWNLOAD_DIR":"/app/downloads"}' > "$SIM/compose-environment"
+seed_database "$project/downloads/musicbot.db"
+run deploy fixture:new
+expect_restore 7
+
+setup wal
+seed_database "$db"
+coproc WRITER { "$REAL_SQLITE" -batch -bail "$db"; }
+writer=$WRITER_PID
+printf '%s\n' 'PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;' 'UPDATE counters SET value=9;' '.print ready' >&"${WRITER[1]}"
+while read -rt 5 line <&"${WRITER[0]}"; do [[ $line != ready ]] || break; done
+[[ $line == ready && -s $db-wal ]]
+# An isolated main file alone must still show the old value.
+cp -- "$db" "$SIM/no-wal.db"
+[[ $("$REAL_SQLITE" -readonly "$SIM/no-wal.db" 'SELECT value FROM counters') == 7 ]]
+before=$(stat -c '%i %a' "$db"; sha256sum "$db" "$db-wal")
+run deploy fixture:new
+expect_restore 9
+[[ $(stat -c '%i %a' "$db"; sha256sum "$db" "$db-wal") == "$before" ]] || fail 'changed WAL source'
+printf '.quit\n' >&"${WRITER[1]}"
+wait "$writer"
+
+for fault in wrong-source wrong-target nested tmpfs no-env no-mounts workdir duplicate inspect \
+  compose-source compose-parent compose-nested vanished sidecar terminate source no-tables internal-only \
+  create invalid empty corrupt malformed check-error publish collision missing changed changed-existing; do
+  setup "backup-$fault"
+  seed_history
+  mkdir "$project/backups"
+  prior="$project/backups/musicbot-20000101T000000Z.db"
+  seed_database "$prior"
+  before=$(sha256sum "$prior")
+  export FAULT="$fault"
+  case "$fault" in
+    wrong-source) mkdir "$project/other"; seed_database "$project/other/musicbot.db" ;;
+    source) printf 'invalid database' > "$db" ;;
+    no-tables) rm "$db"; "$REAL_SQLITE" "$db" VACUUM ;;
+    internal-only)
+      rm "$db"
+      "$REAL_SQLITE" "$db" 'CREATE TABLE gone(id INTEGER PRIMARY KEY AUTOINCREMENT); DROP TABLE gone;' ;;
+    missing) rm "$db" ;;
+    changed|changed-existing)
+      echo '{"DATABASE_PATH":"cache/new.db"}' > "$SIM/compose-environment"
+      if [[ $fault == changed-existing ]]; then seed_database "$project/cache/new.db"; fi ;;
+  esac
+  run deploy fixture:new
+  (( rc != 0 )) && [[ ! -s $SIM/starts ]] || fail 'backup failure allowed rollout'
+  if [[ $fault == missing || $fault == vanished ]]; then [[ ! -e $db ]] || fail 'created missing database'; fi
+  expect_live "$old" healthy
+  ! sudo test -e "$state/images" && [[ $(sudo cat "$state/current-image" "$state/previous-image") == $'fixture:running\nfixture:old' ]] || fail 'changed state'
+  [[ $(find "$project/backups" -mindepth 1) == "$prior" && $(sha256sum "$prior") == "$before" ]] || fail 'left artifacts or replaced backup'
+done
+
+for marker in daemon all-ps scan probe state-scan state-unreadable state-malformed state-nul truncated \
+  stopped-source parent-link control stopped previous pair backup storage directory dangling unreadable; do
+  setup "missing-$marker"
+  export FAULT="$marker"
+  case "$marker" in
+    state-scan) mkdir "$state" ;;
+    truncated) mkdir "$state"; echo fixture:old > "$state/images" ;;
+    state-unreadable) mkdir "$state"; printf 'fixture:old\n\n' > "$state/images"; chmod 000 "$state/images" ;;
+    state-malformed) mkdir "$state"; printf 'fixture:old\n\n\n' > "$state/images" ;;
+    state-nul) mkdir "$state"; printf 'fixture:old\0\n\n' > "$state/images" ;;
+    stopped-source)
+      seed_database "$db"
+      printf '%s\n' fixture:old "$old" stopped > "$SIM/live" ;;
+    parent-link)
+      mkdir "$project/cache/real"
+      ln -s real "$project/cache/link"
+      seed_database "$project/cache/real/musicbot.db"
+      echo '{"DATABASE_PATH":"cache/link/musicbot.db"}' > "$SIM/compose-environment" ;;
+    control) echo '{"DATABASE_PATH":"cache/invalid\n.db"}' > "$SIM/compose-environment" ;;
+    stopped) printf '%s\n' fixture:old "$old" stopped > "$SIM/live" ;;
+    pair) mkdir "$state"; printf 'fixture:old\n\n' > "$state/images" ;;
+    backup) mkdir "$project/backups"; seed_database "$project/backups/musicbot-20000101T000000Z.db" ;;
+    previous) mkdir "$state"; echo fixture:old > "$state/previous-image" ;;
+    storage) seed_database "$project/downloads/old.db" ;;
+    directory) mkdir "$db" ;;
+    dangling) ln -s nonexistent "$db" ;;
+    unreadable) seed_database "$db"; chmod 000 "$db" ;;
+  esac
+  if [[ $marker == state-* || $marker == truncated ]]; then seed_database "$db"; fi
+  run deploy fixture:new
+  (( rc != 0 )) && [[ ! -s $SIM/starts ]] || fail 'unsafe first install'
+done
+
+setup fresh
+run deploy fixture:new
+(( rc == 0 )) && [[ ! -e $db && $(<"$SIM/starts") == "$new" ]] || fail 'first install failed or created source'
 
 setup unsupported-database
 printf '%s\n' '{"DATABASE_PATH":"/tmp/nonpersistent.db"}' > "$SIM/compose-environment"

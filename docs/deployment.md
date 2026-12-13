@@ -82,6 +82,33 @@ resolved from the Compose configuration. Keep a custom `DATABASE_PATH` inside
 further deployment on an older installation may require `jq`; install it with
 `sudo apt-get install jq` or rerun `bootstrap.sh`.
 
+`deploy.sh` uses the resolved `music_bot` environment and the standard
+`cache/` and `downloads/` bind mounts. Relative database paths start at `/app`.
+Use a literal path without symlinks or control characters. The script checks
+image defaults, the rendered Compose configuration and the environment and
+mounts of an existing container (even a stopped one). Different database paths,
+nonstandard bind sources, overlapping mounts and inspection failures stop
+deployment. Image state does not
+record database paths, so after container removal the script cannot identify a
+previous path. Verify the configured file and back up your data before changing
+paths. Deployment never selects a replacement database or migrates files.
+
+A missing database is allowed only when there is no bot container, no saved
+release history, and no files or links under `cache/`, `downloads/` or
+`backups/`. Otherwise check the mounts and configuration before retrying.
+
+For an existing database, deployment runs `quick_check` and uses SQLite's
+online `.backup` to include committed WAL data. It requires `integrity_check`
+to return exactly `ok` and checks that the copy contains a non-internal
+table. This rejects empty snapshots, not unrelated databases with valid tables. Only then
+does it publish `backups/musicbot-<UTC timestamp>.db` (mode `0600`) by hard
+link in the same directory. Backup errors, including a name collision, stop
+deployment before any container switch. Existing backups are not overwritten
+or pruned. Publication is atomic, not a guarantee of durability after power
+loss. To test recovery, copy a backup into an isolated empty directory,
+open the copy with SQLite, run `PRAGMA integrity_check` and verify expected
+records. Never test a restore over the live database.
+
 If startup fails, the container stops or becomes unhealthy, or the health
 check times out, the script tries the previous image. It reports recovery only
 when that container is healthy. The deployment still exits nonzero, even if
