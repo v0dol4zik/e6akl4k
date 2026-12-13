@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -90,13 +92,51 @@ func (c requestClient) Do(req *http.Request) (*http.Response, error) {
 	if req.Body != nil {
 		defer req.Body.Close()
 	} // unblock the multipart pipe on early exit
-	return c.base.Do(req.WithContext(c.ctx))
+	resp, err := c.base.Do(req.WithContext(c.ctx))
+	if err != nil || !strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/form-data") {
+		return resp, err
+	}
+	return checkUploadResponse(resp)
+}
+
+// An album returns at most ten messages of metadata, not the uploaded files.
+const maxUploadResponseBytes = 1 << 20
+
+var errUploadResponseTooLarge = errors.New("Telegram upload response exceeds size limit")
+
+// telegram-bot-api v5.5.1 UploadFiles drops ErrorCode when constructing
+// Error. Only a complete Telegram rejection is authoritative, not HTTP status.
+func checkUploadResponse(resp *http.Response) (*http.Response, error) {
+	defer resp.Body.Close() // original body; the SDK owns the replay on success
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxUploadResponseBytes+1))
+	if len(data) > maxUploadResponseBytes {
+		return nil, errUploadResponseTooLarge
+	}
+	if err != nil {
+		return nil, err
+	}
+	var reply struct {
+		tgbotapi.APIResponse
+		OK *bool `json:"ok"` // distinguish explicit false from missing/null
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		return nil, err
+	}
+	if reply.OK != nil && *reply.OK {
+		resp.Body = io.NopCloser(bytes.NewReader(data))
+		return resp, nil
+	}
+	if reply.OK == nil || reply.ErrorCode == 0 || len(reply.Result) != 0 {
+		return nil, errors.New("incomplete Telegram upload rejection")
+	}
+	apiErr := &tgbotapi.Error{Code: reply.ErrorCode, Message: reply.Description}
+	if reply.Parameters != nil {
+		apiErr.ResponseParameters = *reply.Parameters
+	}
+	return nil, apiErr
 }
 
 func botWithContext(ctx context.Context, bot *tgbotapi.BotAPI) *tgbotapi.BotAPI {
-	if ctx.Done() == nil {
-		return bot
-	}
 	copy := *bot
 	copy.Client = requestClient{ctx: ctx, base: bot.Client}
 	return &copy
@@ -201,7 +241,7 @@ func CanFallbackToIndividual(err error) bool {
 func retryableTelegramResponse(err error, retryTransient bool) bool {
 	apiErr, ok := APIError(err)
 	if !ok {
-		return retryTransient && err != nil
+		return retryTransient && err != nil && !errors.Is(err, errUploadResponseTooLarge)
 	}
 	return apiErr.RetryAfter > 0 || retryTransient && apiErr.Code >= 500
 }
