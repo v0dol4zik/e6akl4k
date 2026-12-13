@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -228,7 +229,7 @@ var expectedErrorMarkers = []string{
 	"premieres in", "live event will begin", "this live event",
 	"плейлист пуст или недоступен", "the playlist does not exist",
 	errNothingFound.Error(), "nothing found", "no results", "no video formats found",
-	"http error 404", errLastfmNotFound.Error(),
+	errLastfmNotFound.Error(),
 }
 
 // realErrorMarkers override the expected markers: YouTube words rate limiting and bot checks as
@@ -238,10 +239,30 @@ var realErrorMarkers = []string{
 	"too many requests", "http error 429", "rate-limit", "rate limit",
 }
 
+// Only interpret an HTTP status as missing media on paths that fetch content.
+// A 404 from an API, delivery endpoint or monitoring task is not missing media.
+var (
+	missingMediaStatus   = regexp.MustCompile(`\bhttp(/\d+(\.\d+)?)?\s+(error\s+)?404\b`)
+	serviceFailureStatus = regexp.MustCompile(`\bhttp(/\d+(\.\d+)?)?\s+(error\s+)?(403|429|5\d\d)\b`)
+	serviceEndpoint      = regexp.MustCompile(`\b(telegram|api|endpoint|webhook|gateway|proxy)\b`)
+)
+
+func missingMedia(stage, line string) bool {
+	switch stage {
+	case "download", "preview", "batch_preview", "playlist", "inline":
+		return missingMediaStatus.MatchString(line) && !serviceEndpoint.MatchString(line)
+	default:
+		return false
+	}
+}
+
 // classifyErrorReport returns errorClassExpected only when every meaningful line of the error
 // is an expected content failure; anything unknown is real.
-func classifyErrorReport(message string) string {
+func classifyErrorReport(stage, message string) string {
 	low := strings.ToLower(message)
+	if serviceFailureStatus.MatchString(low) {
+		return errorClassReal
+	}
 	for _, marker := range realErrorMarkers {
 		if strings.Contains(low, marker) {
 			return errorClassReal
@@ -260,7 +281,7 @@ func classifyErrorReport(message string) string {
 				break
 			}
 		}
-		if !expected {
+		if !expected && !missingMedia(stage, line) {
 			return errorClassReal
 		}
 		matched = true
@@ -295,7 +316,7 @@ func (a *app) reportError(report errorReport) {
 		return
 	}
 	id := newErrorReportID()
-	class := classifyErrorReport(report.Error)
+	class := classifyErrorReport(report.Stage, report.Error)
 	redacted := strings.ToValidUTF8(redactTraceText(report.Error), "")
 	source := ""
 	if report.URL != "" {

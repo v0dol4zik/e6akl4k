@@ -31,8 +31,34 @@ func TestClassifyErrorReport(t *testing.T) {
 		{"[1/3] Video unavailable\n[2/3] telegram upload failed", errorClassReal},
 		{"   ", errorClassReal},
 	} {
-		if got := classifyErrorReport(test.message); got != test.want {
+		if got := classifyErrorReport("download", test.message); got != test.want {
 			t.Errorf("%q: got %s, want %s", test.message, got, test.want)
+		}
+	}
+}
+
+func TestMissingMediaStatusIsStageSpecific(t *testing.T) {
+	for _, tc := range []struct{ stage, message, want string }{
+		{"download", "HTTP 404 Not Found", errorClassExpected},
+		{"preview", "HTTP Error 404: Not Found", errorClassExpected},
+		{"batch_preview", "[youtube] abc: HTTP/1.1 404", errorClassExpected},
+		{"inline", "yt-dlp: http 404", errorClassExpected},
+		{"playlist", "[1/3] HTTP 404\n[2/3] Private video", errorClassExpected},
+		{"download", "HTTP 4040", errorClassReal},
+		{"preview", "HTTP 404, HTTP 403", errorClassReal},
+		{"preview", "HTTP 404\nHTTP/2 429 rate limited", errorClassReal},
+		{"download", "HTTP 404\ninvalid manifest", errorClassReal},
+		{"download", "HTTP 404: try again later", errorClassReal},
+		{"download", "HTTP 404: sign in to confirm", errorClassReal},
+		{"download", "API endpoint returned HTTP 404", errorClassReal},
+		{"preview", "HTTP 404 and HTTP 502", errorClassReal},
+		{"cache_send", "HTTP Error 404: Not Found", errorClassReal},
+		{"lastfm", "HTTP 404 Not Found", errorClassReal},
+		{"", "HTTP 404", errorClassReal},
+		{"download", "exit code 404", errorClassReal},
+	} {
+		if got := classifyErrorReport(tc.stage, tc.message); got != tc.want {
+			t.Errorf("%q %q: got %s, want %s", tc.stage, tc.message, got, tc.want)
 		}
 	}
 }
