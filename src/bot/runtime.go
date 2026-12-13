@@ -176,9 +176,7 @@ func main() {
 	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
 	process := func(update tgbotapi.Update) {
 		success := application.handleUpdate(update)
-		if err := state.finishUpdate(context.Background(), update.UpdateID, success); err != nil {
-			log.Printf("Завершить сохранённый update %d: %v", update.UpdateID, err)
-		}
+		application.pollStatus.finish(ctx, state, update.UpdateID, success)
 	}
 	var handlers sync.WaitGroup
 	for i := 0; i < cfg.UpdateWorkers; i++ {
@@ -259,12 +257,41 @@ func feedPersistedUpdates(ctx context.Context, state *store, priority bool, wake
 }
 
 type updatePollStatus struct {
-	lastSuccess atomic.Pointer[time.Time]
+	lastSuccess   atomic.Pointer[time.Time]
+	persistFailed atomic.Bool
+	finishing     atomic.Int64
 }
 
 func (s *updatePollStatus) healthy(now time.Time) bool {
 	last := s.lastSuccess.Load()
-	return last != nil && now.Sub(*last) < telegramPollFreshness
+	return !s.persistFailed.Load() && s.finishing.Load() == 0 && last != nil && now.Sub(*last) < telegramPollFreshness
+}
+
+// Do not dispatch an already handled update again just because its final
+// status could not be committed. Retry the acknowledgement, not the handler.
+func (s *updatePollStatus) finish(ctx context.Context, state *store, id int, success bool) {
+	failed := false
+	for {
+		write, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := state.finishUpdate(write, id, success)
+		cancel()
+		if err == nil {
+			if failed {
+				s.finishing.Add(-1)
+			}
+			return
+		}
+		if !failed {
+			s.finishing.Add(1)
+			failed = true
+			log.Printf("Завершить сохранённый update %d: %v", id, err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
 }
 
 func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, status *updatePollStatus, notify func(tgbotapi.Update)) <-chan struct{} {
@@ -293,20 +320,30 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, 
 				}
 				continue
 			}
-			now := time.Now()
-			status.lastSuccess.Store(&now)
 			config.Timeout = 60
 			for _, update := range updates {
 				inserted, err := state.persistUpdate(ctx, update)
 				if err != nil {
+					status.persistFailed.Store(true)
 					log.Printf("Сохранить Telegram update %d: %v", update.UpdateID, err)
 					break
 				}
+				status.persistFailed.Store(false)
 				config.Offset = update.UpdateID + 1
 				if inserted && notify != nil {
 					notify(update)
 				}
 			}
+			if status.persistFailed.Load() {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Second):
+				}
+				continue
+			}
+			now := time.Now()
+			status.lastSuccess.Store(&now)
 		}
 	}()
 	return done

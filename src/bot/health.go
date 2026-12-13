@@ -43,7 +43,7 @@ func (a *app) health(ctx context.Context) (healthReport, bool) {
 			ok = false
 		}
 	}
-	if a.store == nil || a.store.db.PingContext(ctx) != nil {
+	if a.store == nil || !a.store.queueWritable(ctx) || (a.pollStatus != nil && (a.pollStatus.persistFailed.Load() || a.pollStatus.finishing.Load() != 0)) {
 		report.Database = "error"
 		ok = false
 	}

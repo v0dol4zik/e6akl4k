@@ -893,6 +893,13 @@ func (s *store) cleanup(ctx context.Context, ttl time.Duration) error {
 	return err
 }
 
+// A no-op write statement checks write access even on an idle bot and never
+// modifies an update. Real queue failures are additionally tracked by the poller.
+func (s *store) queueWritable(ctx context.Context) bool {
+	_, err := s.db.ExecContext(ctx, `UPDATE telegram_updates SET updated_at=updated_at WHERE 0`)
+	return err == nil
+}
+
 func (s *store) persistUpdate(ctx context.Context, update tgbotapi.Update) (bool, error) {
 	payload, err := json.Marshal(update)
 	if err != nil {
