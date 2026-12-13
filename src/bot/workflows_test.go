@@ -13,9 +13,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -197,6 +199,157 @@ func TestCookieFailureClassification(t *testing.T) {
 	if isCookieFailure("Видео приватное") {
 		t.Fatal("unrelated error classified as cookie failure")
 	}
+}
+
+func TestLookupProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name, input, lang, want string
+	}{
+		{"search timeout", "artist track", "en", "export_timeout"},
+		{"search busy", "artist track", "ru", "queue_full"},
+		{"preview timeout", "https://youtu.be/11", "ru", "export_timeout"},
+		{"preview busy", "https://youtu.be/11", "en", "queue_full"},
+		{"no matches", "nothing", "en", "nothing_found"},
+		{"search success", "artist track", "en", "search_results"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBatchHarness(t)
+			a := h.app
+			a.errorReports = newErrorReporter(777)
+			a.setLang(10, tc.lang)
+			var rejected int64
+			if tc.want == "queue_full" {
+				a.lookups = queue.NewGate(1, 0)
+				rejected = 1
+			}
+			if tc.want == "queue_full" || tc.want == "export_timeout" {
+				_, release, err := a.lookups.Acquire(a.ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			if tc.want == "export_timeout" {
+				synctest.Test(t, func(t *testing.T) { a.handleMessage(batchMessage(tc.input)) })
+			} else {
+				a.handleMessage(batchMessage(tc.input))
+			}
+			checkLookupEdit(t, h, locale.Text(tc.want, tc.lang))
+			if len(a.errorReports.queue) != 0 || h.counter(t, "queue_rejected") != rejected {
+				t.Fatal("unexpected provider report or queue accounting")
+			}
+		})
+	}
+}
+
+func checkLookupEdit(t *testing.T, h *batchHarness, want string) {
+	t.Helper()
+	calls := h.snapshot()
+	if len(calls) != 2 || calls[0].method != "sendMessage" || calls[1].method != "editMessageText" || calls[1].form.Get("message_id") != "1" || calls[1].text != want {
+		t.Fatalf("want one progress edit to %q, got %#v", want, calls)
+	}
+}
+
+func TestSearchProviderFailure(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.errorReports = newErrorReporter(777)
+	h.app.downloader.bin = filepath.Join(t.TempDir(), "missing")
+	h.app.handlePrivateSearch(batchMessage("artist track"), "artist track", "en")
+	checkLookupEdit(t, h, locale.Text("search_error", "en"))
+	if len(h.app.errorReports.queue) != 1 {
+		t.Fatal("expected one search failure report")
+	}
+}
+
+func TestPreviewCancellation(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.errorReports = newErrorReporter(777)
+	old := makeResolverClient
+	t.Cleanup(func() { makeResolverClient = old })
+	makeResolverClient = func() httpDoer {
+		return telegramClientFunc(func(*http.Request) (*http.Response, error) {
+			return nil, fmt.Errorf("lookup: %w", context.Canceled)
+		})
+	}
+	const link = "https://open.spotify.com/track/abc"
+	h.app.handleIncomingURL(batchMessage(link), link, "en")
+	checkLookupEdit(t, h, locale.Text("cancelled", "en"))
+	if len(h.app.errorReports.queue) != 0 {
+		t.Fatal("reported cancellation as a provider error")
+	}
+}
+
+func TestSuccessfulLookupSurvivesLateCancellation(t *testing.T) {
+	h := newBatchHarness(t)
+	a := h.app
+	ctx, cancel := context.WithCancel(a.ctx)
+	cancel()
+	expired, stop := context.WithDeadline(a.ctx, time.Now().Add(-time.Second))
+	defer stop()
+	if a.finishLookupStop(ctx, 10, nil, "en", nil) || a.finishLookupStop(expired, 10, nil, "en", nil) {
+		t.Fatal("late lookup cancellation or deadline discarded a completed result")
+	}
+	a.ctx = ctx
+	if a.finishLookupStop(ctx, 10, nil, "en", nil) {
+		t.Fatal("late shutdown discarded a completed result")
+	}
+}
+
+func TestLookupCancelledByCaller(t *testing.T) {
+	h := newBatchHarness(t)
+	a := h.app
+	status := a.sendText(10, locale.Text("searching", "ru"), "HTML", nil)
+	ctx, cancel := context.WithCancel(a.ctx)
+	cancel()
+	// The subprocess may return a plain error rather than wrapping context.Canceled.
+	if !a.finishLookupStop(ctx, 10, status, "ru", fmt.Errorf("process stopped")) {
+		t.Fatal("cancelled search would be reported as a provider error")
+	}
+	checkLookupEdit(t, h, locale.Text("cancelled", "ru"))
+}
+
+func TestSearchShutdownLeavesUpdatePending(t *testing.T) {
+	h := newBatchHarness(t)
+	a := h.app
+	parent := a.ctx
+	if _, err := h.state.persistUpdate(parent, tgbotapi.Update{UpdateID: 42, Message: batchMessage("artist track")}); err != nil {
+		t.Fatal(err)
+	}
+	update, ok, err := h.state.takePersistedUpdate(parent, false)
+	if err != nil || !ok {
+		t.Fatal("take search update:", err)
+	}
+	_, release, err := a.lookups.Acquire(a.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(parent)
+		a.ctx = ctx
+		done := make(chan bool, 1)
+		go func() { done <- a.handleUpdate(update) }()
+		synctest.Wait()
+		stop()
+		if <-done {
+			t.Fatal("shutdown acknowledged an unfinished search")
+		}
+	})
+	if calls := h.snapshot(); len(calls) != 1 || calls[0].text != locale.Text("searching", "en") {
+		t.Fatalf("shutdown sent terminal feedback: %#v", calls)
+	}
+	release()
+	a.ctx = parent
+	if err := h.state.finishUpdate(parent, update.UpdateID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.state.restorePersistedUpdates(parent); err != nil {
+		t.Fatal(err)
+	}
+	replay, ok, err := h.state.takePersistedUpdate(parent, false)
+	if err != nil || !ok || replay.UpdateID != update.UpdateID || !a.handleUpdate(replay) {
+		t.Fatal("failed to replay interrupted search:", err)
+	}
+	checkLookupEdit(t, h, locale.Text("search_results", "en"))
 }
 
 func TestPresentSearchResultsShowsYouTubeCandidates(t *testing.T) {

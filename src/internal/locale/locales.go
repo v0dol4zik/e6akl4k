@@ -79,6 +79,7 @@ var texts = map[string]map[string]string{
 	},
 	"analyzing":          {"ru": "<b>анализирую ссылку…</b>", "en": "<b>analyzing the link…</b>"},
 	"searching":          {"ru": "<b>ищу подходящие треки…</b>", "en": "<b>searching for matching tracks…</b>"},
+	"search_error":       {"ru": "поиск не удался. попробуй ещё раз позже.", "en": "search failed. please try again later."},
 	"search_too_short":   {"ru": "введи хотя бы три символа для поиска.", "en": "enter at least three characters to search."},
 	"searching_by_audio": {"ru": "<b>ищу этот трек по тегам аудио…</b>", "en": "<b>searching for this track by its audio tags…</b>"},
 	"audio_no_metadata":  {"ru": "у этого аудио нет исполнителя, названия и имени файла — не по чему искать. отправь исполнителя и название текстом.", "en": "this audio has no performer, title, or file name, so there is nothing to search by. send the artist and title as text instead."},
