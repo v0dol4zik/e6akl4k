@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+func diskLeaseCount(b *diskBudget) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.leases)
+}
+
 func TestDiskBudgetWaitsForReleasedSpace(t *testing.T) {
 	budget := newDiskBudget(func() (int64, error) { return 1000, nil }, 200)
 	budget.poll = time.Millisecond
@@ -23,9 +29,7 @@ func TestDiskBudgetWaitsForReleasedSpace(t *testing.T) {
 	acquired := make(chan error, 1)
 	go func() {
 		release, err := budget.acquire(context.Background(), 300, func() { waited.Add(1) })
-		if err == nil {
-			release()
-		}
+		release.release()
 		acquired <- err
 	}()
 	select {
@@ -33,16 +37,16 @@ func TestDiskBudgetWaitsForReleasedSpace(t *testing.T) {
 		t.Fatalf("second batch did not wait for space: %v", err)
 	case <-time.After(50 * time.Millisecond):
 	}
-	first()
-	first()
+	first.release()
+	first.release()
 	if err := <-acquired; err != nil {
 		t.Fatal(err)
 	}
 	if waited.Load() != 1 {
 		t.Fatalf("waiting was reported %d times", waited.Load())
 	}
-	if budget.reserved != 0 {
-		t.Fatalf("reserved=%d after every release", budget.reserved)
+	if got := diskLeaseCount(budget); got != 0 {
+		t.Fatalf("leases=%d after every release", got)
 	}
 }
 
@@ -59,16 +63,97 @@ func TestDiskBudgetGivesUpAndHonoursCancellation(t *testing.T) {
 		t.Fatalf("err=%v", err)
 	}
 	unreadable := newDiskBudget(func() (int64, error) { return 0, errors.New("statfs") }, 50)
-	if release, err := unreadable.acquire(context.Background(), 60, nil); err != nil {
-		t.Fatalf("an unreadable disk must not block downloads: %v", err)
-	} else {
-		release()
+	if lease, err := unreadable.acquire(context.Background(), 60, nil); lease != nil || !errors.Is(err, errDiskFull) {
+		t.Fatalf("admitted with unreadable free space: lease=%v err=%v", lease, err)
 	}
 	var none *diskBudget
-	if release, err := none.acquire(context.Background(), 60, nil); err != nil {
+	if lease, err := none.acquire(context.Background(), 60, nil); err != nil || lease != nil {
+		t.Fatalf("nil budget: lease=%v err=%v", lease, err)
+	}
+}
+
+func TestDiskBudgetConcurrentClaims(t *testing.T) {
+	budget := newDiskBudget(func() (int64, error) { return 1000, nil }, 100)
+	type outcome struct {
+		lease *diskLease
+		err   error
+	}
+	start, results := make(chan struct{}), make(chan outcome, 2)
+	for range 2 {
+		go func() {
+			<-start
+			lease, err := budget.reserve(t.Context(), 500, false, nil)
+			results <- outcome{lease, err}
+		}()
+	}
+	close(start)
+	var admitted int
+	for range 2 {
+		result := <-results
+		defer result.lease.release()
+		if result.err == nil {
+			admitted++
+		} else if !errors.Is(result.err, errDiskFull) {
+			t.Errorf("unexpected rejection: %v", result.err)
+		}
+	}
+	if admitted != 1 {
+		t.Fatalf("%d requests admitted for the same 900 bytes", admitted)
+	}
+}
+
+func TestDiskBudgetGrowthPreservesOtherClaims(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "audio.part")
+	budget := newDiskBudget(func() (int64, error) {
+		info, err := os.Stat(file)
+		if os.IsNotExist(err) {
+			return 200 << 10, nil
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 200<<10 - info.Size(), nil
+	}, 100<<10)
+	first, err := budget.reserve(t.Context(), 20<<10, false, nil)
+	if err != nil {
 		t.Fatal(err)
-	} else {
-		release()
+	}
+	second, err := budget.reserve(t.Context(), 50<<10, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.release()
+	other, finishOther, err := monitorDiskWrite(second.bind(t.Context()), t.TempDir(), 50<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finishOther()
+	ctx, finish, err := monitorDiskWrite(first.bind(t.Context()), dir, 20<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer finish()
+	// The owner leaving must not drop the initial claim of a live writer.
+	first.release()
+	if extra, err := budget.reserve(t.Context(), 31<<10, false, nil); !errors.Is(err, errDiskFull) {
+		extra.release()
+		t.Fatalf("writer lost its headroom when its owner left: %v", err)
+	}
+	for _, tc := range []struct {
+		bytes int
+		want  error
+	}{{40 << 10, nil}, {56 << 10, errDiskFull}} {
+		resumeDiskWrite(ctx)
+		if err := os.WriteFile(file, make([]byte, tc.bytes), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if got := checkpointDiskWrite(ctx); !errors.Is(got, tc.want) {
+			t.Fatalf("sample at %d bytes: got %v, want %v", tc.bytes, got, tc.want)
+		}
+	}
+	if !errors.Is(context.Cause(ctx), errDiskFull) || t.Context().Err() != nil || other.Err() != nil {
+		t.Fatalf("disk stop did not stay with the writer: cause=%v parent=%v other=%v", context.Cause(ctx), t.Context().Err(), other.Err())
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 )
 
 // createZIP stores the results' files in a new archive at path. With consume, each file is
-// removed once it is in the archive, so packing a batch never takes twice its size on disk.
+// removed once it is in the archive to limit the overlap of audio and ZIP output.
 func createZIP(path string, results []downloadResult, consume bool) error {
 	return createZIPContext(context.Background(), path, results, consume)
 }
@@ -31,8 +31,10 @@ func createZIPContext(ctx context.Context, path string, results []downloadResult
 	}()
 	writer := zip.NewWriter(file)
 	defer func() {
-		if err := writer.Close(); returnErr == nil && err != nil {
-			returnErr = err
+		if returnErr == nil {
+			if returnErr = startDiskWrite(ctx); returnErr == nil {
+				returnErr = writer.Close()
+			}
 		}
 	}()
 
@@ -42,6 +44,9 @@ func createZIPContext(ctx context.Context, path string, results []downloadResult
 		remaining[result.FilePath]++
 	}
 	for i, result := range results {
+		if err := startDiskWrite(ctx); err != nil {
+			return err
+		}
 		name := downloadFileName(result)
 		baseName := name
 		for duplicate := 1; used[name]; duplicate++ {
@@ -67,6 +72,10 @@ func createZIPContext(ctx context.Context, path string, results []downloadResult
 		}
 		remaining[result.FilePath]--
 		if consume && remaining[result.FilePath] == 0 {
+			// Check the peak before unlinking the input can hide it.
+			if err := diskCheckpoint(ctx, false); err != nil {
+				return err
+			}
 			_ = os.Remove(result.FilePath)
 		}
 	}

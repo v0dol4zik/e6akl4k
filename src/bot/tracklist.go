@@ -58,6 +58,7 @@ func (a *app) downloadTracklistRange(ctx context.Context, tracks []exportTrack, 
 func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []exportTrack, format, quality, lang string, start, end, last int, reporter *statusReporter, cache bool) ([]downloadResult, error) {
 	results := make([]downloadResult, 0, max(end-start+1, 0))
 	var admission trackAdmission
+	var diskErr error
 	err := a.orderedTracks(ctx, max(end-start+1, 0), min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers), func(ctx context.Context, i int) preparedTrack {
 		position := start + i
 		var track exportTrack
@@ -65,10 +66,24 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 			track = tracks[position-1]
 		}
 		reporter.stage(locale.Text("tracklist_progress", lang, "current", strconv.Itoa(position), "total", strconv.Itoa(last), "title", html.EscapeString(shortenRunes(track.line(), 80))))
-		result := a.prepareTracklistTrack(ctx, track, format, quality, lang, cache, &admission)
+		result, err := a.prepareTracklistTrack(ctx, track, format, quality, lang, cache, &admission)
 		result.Position, result.Total = position, last
-		return preparedTrack{results: []downloadResult{result}}
+		return preparedTrack{results: []downloadResult{result}, err: err}
 	}, func(_ int, track preparedTrack) error {
+		if errors.Is(track.err, errDiskFull) {
+			diskErr = track.err
+			if cache {
+				// Individual delivery counts each refusal and can still serve
+				// later cache hits, even after a whole part was denied.
+				refused := track.results[0]
+				refused.diskFull = true
+				results = append(results, refused)
+			}
+			return nil
+		}
+		if track.err != nil {
+			return track.err
+		}
 		results = append(results, track.results...)
 		// Transfer ownership to the returned album instead of pipeline cleanup.
 		for i := range track.results {
@@ -80,23 +95,17 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 		a.downloader.clearSessions(results)
 		return nil, err
 	}
-	return results, nil
+	return results, diskErr
 }
 
-// downloadTracklistTrack downloads the best YouTube match of one tracklist entry. Failures are
-// returned as a result naming the entry, since a YouTube title alone would not tell the user
-// which line of the list was lost.
-func (a *app) downloadTracklistTrack(ctx context.Context, track exportTrack, format, quality, lang string) downloadResult {
-	return a.prepareTracklistTrack(ctx, track, format, quality, lang, false, &trackAdmission{})
-}
-
-func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, format, quality, lang string, cache bool, admission *trackAdmission) downloadResult {
+// Ordinary source failures name the list entry; disk stops stay typed.
+func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, format, quality, lang string, cache bool, admission *trackAdmission) (downloadResult, error) {
 	line := track.line()
 	failed := downloadResult{Title: track.Title, Artist: track.Artist, DurationSeconds: track.Seconds}
 	query := strings.TrimSpace(strings.TrimSpace(track.Artist) + " " + strings.TrimSpace(track.Title))
 	if query == "" {
 		failed.Error = locale.Text("unknown_error", lang)
-		return failed
+		return failed, nil
 	}
 	searchCtx, cancel := context.WithTimeout(ctx, tracklistSearchTimeout)
 	candidates, err := a.runRankedLookup(searchCtx, query, track.Seconds)
@@ -110,7 +119,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 		} else {
 			failed.Error = locale.Text("tracklist_search_failed", lang, "track", line, "error", err.Error())
 		}
-		return failed
+		return failed, nil
 	}
 	candidate := candidates[0]
 	failed.URL = candidate.URL
@@ -120,7 +129,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	}
 	if cache {
 		if cached, ok := a.cachedResult(ctx, pendingURL{URL: candidate.URL, Preview: preview}, format, quality); ok {
-			return cached
+			return cached, nil
 		}
 	}
 	results, err := a.prepareSource(ctx, pendingURL{URL: candidate.URL, Preview: preview}, format, quality, func(ctx context.Context) ([]downloadResult, error) {
@@ -129,10 +138,13 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 			return nil, err
 		}
 		defer slot()
-		return a.downloader.downloadRangeWithPreview(ctx, candidate.URL, format, quality, 0, 0, preview, nil)
+		return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), candidate.URL, format, quality, 0, 0, preview, nil)
 	})
 	if err != nil || len(results) == 0 {
 		a.downloader.clearSessions(results)
+		if errors.Is(err, errDiskFull) {
+			return downloadResult{}, err
+		}
 		if err == nil {
 			err = errors.New(locale.Text("unknown_error", lang))
 		}
@@ -141,7 +153,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 			a.checkDownloadCookieFailure(err.Error(), sourceHost(candidate.URL))
 		}
 		failed.Error = line + ": " + err.Error()
-		return failed
+		return failed, nil
 	}
 	// A single video yields one result; its session is shared with nothing else.
 	result := results[0]
@@ -153,7 +165,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 		a.checkDownloadCookieFailure(result.Error, sourceHost(candidate.URL))
 		result.Error = line + ": " + result.Error
 	}
-	return result
+	return result, nil
 }
 
 var (
