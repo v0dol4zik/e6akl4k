@@ -411,7 +411,7 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 	}
 	for _, key := range keys {
 		if entry, ok := a.store.cachedAudio(ctx, key, a.cfg.CacheTTL); ok {
-			if fingerprintKeys[key] && !fingerprintMatches(entry, pending.Preview.DurationSeconds, format, quality) {
+			if fingerprintKeys[key] && !fingerprintMatches(entry, pending.Preview, format, quality) {
 				// A different encoding or cut is not a cache hit.
 				continue
 			}

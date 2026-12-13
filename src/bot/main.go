@@ -230,6 +230,10 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		if a.handleAdminCommand(message) {
 			return
 		}
+		if !message.Chat.IsPrivate() && (message.Command() == "history" || message.Command() == "lastfm") {
+			a.sendText(message.Chat.ID, locale.Text("personal_private_only", lang), "", nil)
+			return
+		}
 		handled := true
 		switch message.Command() {
 		case "start":
@@ -421,6 +425,12 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		}
 		a.answerCallback(ctx, callback, text)
 		return
+	}
+	if strings.HasPrefix(data, "hist:") || strings.HasPrefix(data, "lfm:") || strings.HasPrefix(data, "lfs:") {
+		if callback.Message == nil || callback.Message.Chat == nil || !callback.Message.Chat.IsPrivate() {
+			a.answerCallback(context.Background(), callback, locale.Text("personal_private_only", a.langOrDefault(callback.From.ID)))
+			return
+		}
 	}
 	a.answerCallback(context.Background(), callback, "")
 	if !strings.HasPrefix(data, "setlang:") {

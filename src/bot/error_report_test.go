@@ -202,3 +202,20 @@ func TestDeliveryFailuresCapLines(t *testing.T) {
 		t.Fatalf("failures=%#v", failures)
 	}
 }
+
+func TestDiagnosticsShareRedaction(t *testing.T) {
+	for _, msg := range []string{"failed https://user:SAMPLE@host.invalid/file?signature=SAMPLE", "proxy socks5://user:SAMPLE@host.invalid", "Cookie: sid=SAMPLE", "Authorization: Bearer SAMPLE", "api_key=SAMPLE", "&k=SAMPLE"} {
+		var buf strings.Builder
+		w := diagnosticWriter{&buf}
+		if n, err := w.Write([]byte(msg)); n != len(msg) || err != nil {
+			t.Fatal(n, err)
+		}
+		trace := newDownloadTrace()
+		trace.add("failed %s", msg)
+		for _, text := range []string{trace.text(), buf.String(), humanizeError(msg), formatErrorReport(errorReportEntry{report: errorReport{Error: msg, Query: msg}}, "listener", "en")} {
+			if strings.Contains(text, "SAMPLE") {
+				t.Fatal(text)
+			}
+		}
+	}
+}

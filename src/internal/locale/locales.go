@@ -110,6 +110,7 @@ var texts = map[string]map[string]string{
 	"command_history":           {"ru": "последние загрузки", "en": "recent downloads"},
 	"command_export":            {"ru": "треклист по ссылке", "en": "tracklist from a link"},
 	"command_cover":             {"ru": "обложка по ссылке", "en": "cover from a link"},
+	"personal_private_only":     {"ru": "отправь эту команду в личном чате с ботом.", "en": "send this command in a private chat with the bot."},
 	"history_title":             {"ru": "<b>последние загрузки</b>\nнажми на трек, чтобы получить его из кэша ещё раз:", "en": "<b>recent downloads</b>\ntap a track to get it from cache again:"},
 	"history_empty":             {"ru": "история пуста. пришли ссылку или название трека — загрузка появится здесь.", "en": "history is empty. send a link or a track title and the download will show up here."},
 	"history_expired":           {"ru": "этот трек уже удалён из кэша. пришли ссылку ещё раз, и я загружу его заново.", "en": "this track is no longer cached. send the link again and i'll download it anew."},

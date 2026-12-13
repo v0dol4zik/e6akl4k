@@ -168,7 +168,7 @@ func TestFingerprintFiltersBeforeLimit(t *testing.T) {
 						other.Key, other.FileID, other.Format, other.Quality); err != nil {
 						t.Fatal(err)
 					}
-					if err := state.putAudioFingerprint(ctx, other.Key, other.Artist, other.Title, other.Duration); err != nil {
+					if err := putAudioFingerprint(ctx, state.db, other.Key, other.Artist, other.Title, other.Duration); err != nil {
 						t.Fatal(err)
 					}
 				} else if err := state.putCachedAudio(ctx, other); err != nil {
@@ -239,5 +239,52 @@ func TestFingerprintRejectsDifferentFormatOrQuality(t *testing.T) {
 	// The nil bot must not be used by a single-track cache miss.
 	if handled, _, _, _ := a.tryCachedDownload(ctx, 1, item, "mp3", "128", "en", nil); handled {
 		t.Fatal("wrong single-track cache match")
+	}
+}
+
+func TestReplacingAudioRemovesObsoleteAliases(t *testing.T) {
+	h := newBatchHarness(t)
+	s := h.state
+	ctx := t.Context()
+	key := "youtube:abc:mp3:320"
+	entry := cachedAudio{Key: key, Artist: "Artist", Title: "First", Format: "mp3", Quality: "320", Duration: "3:00", FileID: "one"}
+	if err := s.putCachedAudio(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Title, entry.FileID = "Second", "two"
+	if err := s.putCachedAudio(ctx, entry); err != nil {
+		t.Fatal(err)
+	}
+	check := func() {
+		t.Helper()
+		if len(s.audioFingerprintKeys(ctx, "Artist", "First", "mp3", "320")) != 0 || len(s.audioFingerprintKeys(ctx, "Artist", "Second", "mp3", "320")) != 1 {
+			t.Fatal("wrong fingerprint aliases")
+		}
+	}
+	check()
+	if err := putAudioFingerprint(ctx, s.db, audioStorageKey(key), "Artist", "First", "3:00"); err != nil {
+		t.Fatal(err)
+	}
+	item := pendingURL{URL: "https://youtu.be/abcdef12345", Preview: mediaPreview{Title: "First", Artist: "Artist", DurationSeconds: 180}}
+	if _, ok := h.app.cachedResult(ctx, item, "mp3", "320"); ok {
+		t.Fatal("wrong batch result")
+	}
+	if handled, _, _, _ := h.app.tryCachedDownload(ctx, 10, item, "mp3", "320", "en", nil); handled {
+		t.Fatal("wrong single result")
+	}
+	if _, err := s.db.Exec(`DELETE FROM metadata WHERE name='audio_fingerprint_repair_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check()
+	if got, ok := s.cachedAudio(ctx, key, time.Hour); !ok || got.FileID != "two" {
+		t.Fatal("repair lost file ID")
+	}
+	s.deleteCachedAudio(ctx, key)
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM audio_fingerprints WHERE cache_key=?`, audioStorageKey(key)).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
 	}
 }

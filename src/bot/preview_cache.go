@@ -190,7 +190,7 @@ func (a *app) cachedResult(ctx context.Context, item pendingURL, format, quality
 		if entry, ok := a.store.cachedAudio(ctx, key, a.cfg.CacheTTL); ok && entry.Size <= a.fileLimit() {
 			if fingerprintKeys[key] {
 				// Check the cut and encoding before serving a fingerprint hit.
-				if !fingerprintMatches(entry, item.Preview.DurationSeconds, format, quality) {
+				if !fingerprintMatches(entry, item.Preview, format, quality) {
 					continue
 				}
 				a.store.increment(ctx, "fingerprint_cache_hits")

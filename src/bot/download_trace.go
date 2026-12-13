@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +41,7 @@ func newDownloadTrace() *downloadTrace {
 func (t *downloadTrace) add(format string, values ...any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	line := fmt.Sprintf(format, values...)
+	line := redactTraceText(fmt.Sprintf(format, values...))
 	t.lines = append(t.lines, fmt.Sprintf("[%09.3fs] %s", time.Since(t.started).Seconds(), line))
 }
 
@@ -195,16 +197,23 @@ func (a *app) updateDownloadTraceStatus(status *tgbotapi.Message, trace *downloa
 	a.editStatusMessage(status, text)
 }
 
-func redactTraceText(value string) string {
-	for _, marker := range []string{"&k=", "?k=", "Authorization", "Cookie"} {
-		if index := strings.Index(strings.ToLower(value), strings.ToLower(marker)); index >= 0 {
-			value = value[:index] + "[redacted]"
-		}
+// Raw errors can contain forwarded headers, signed URLs and proxy credentials.
+// Typed source links use safeTraceURL; free-form text never needs the full URL.
+var diagnosticSecret = regexp.MustCompile(`(?i)(?:https?|socks5h?)://[^\s<>"']+|(?:\b(?:proxy-)?authorization|\b(?:set-)?cookie|\b(?:x-)?api[-_]key|\b(?:access[_-]?)?token|\bsignature|[?&](?:sig|k|key|access_hash))['"]?\s*[:=][^\r\n]*|\bbearer\s+\S+`)
+
+func redactDiagnostic(value string) string {
+	return diagnosticSecret.ReplaceAllString(strings.ToValidUTF8(value, ""), "[redacted]")
+}
+
+func redactTraceText(value string) string { return shortenRunes(redactDiagnostic(value), 1000) }
+
+type diagnosticWriter struct{ target io.Writer }
+
+func (w diagnosticWriter) Write(p []byte) (int, error) {
+	if _, err := io.WriteString(w.target, redactDiagnostic(string(p))); err != nil {
+		return 0, err
 	}
-	if len(value) > 1000 {
-		value = value[:1000] + "…"
-	}
-	return value
+	return len(p), nil
 }
 
 func (a *app) finishDownloadTrace(chatID int64, status *tgbotapi.Message, trace *downloadTrace) {

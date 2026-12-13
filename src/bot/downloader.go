@@ -312,7 +312,6 @@ func newDownloader(downloadDir string, maxFileSize int64) (*downloader, error) {
 	if err := checkWritableDir(absoluteDir); err != nil {
 		return nil, fmt.Errorf("каталог загрузок недоступен для записи: %w", err)
 	}
-	clearAbandonedSessions(absoluteDir)
 	if cacheDir := strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")); cacheDir != "" {
 		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 			return nil, fmt.Errorf("создать каталог кэша: %w", err)
@@ -353,8 +352,8 @@ func newDownloader(downloadDir string, maxFileSize int64) (*downloader, error) {
 		ffmpegBin:         ffmpegBin,
 		downloadDir:       absoluteDir,
 		cookiesFile:       cookiesFile,
-		vkCookiesFile:     strings.TrimSpace(os.Getenv("VK_COOKIES_FILE")),
-		yandexCookiesFile: strings.TrimSpace(os.Getenv("YANDEX_COOKIES_FILE")),
+		vkCookiesFile:     firstNonEmpty(strings.TrimSpace(os.Getenv("VK_COOKIES_FILE")), filepath.Join(filepath.Dir(absoluteDir), "vk-cookies.txt")),
+		yandexCookiesFile: firstNonEmpty(strings.TrimSpace(os.Getenv("YANDEX_COOKIES_FILE")), filepath.Join(filepath.Dir(absoluteDir), "yandex-cookies.txt")),
 		maxFileSize:       maxFileSize,
 		maxPlaylistTracks: maxPlaylistTracks,
 		probeCache:        newProbeJSONCache(),
@@ -1172,7 +1171,7 @@ func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string
 		if yandexMusicHost(events.source) {
 			log.Printf("yt-dlp: ошибка загрузки Яндекс Музыки (%T)", err)
 		} else {
-			log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+			log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 		}
 	}
 	return []byte(stdout.String()), message, err
@@ -1332,7 +1331,7 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 	}
 	message, err := vkMusicProcessError(args, stderr.String(), err)
 	if err != nil && logFailure {
-		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 	}
 	if stdout.limit != 0 && stdout.buf.Len() > maxMetadata {
 		return nil, message, firstError(err, errors.New("yt-dlp metadata exceeds 8 MiB"))
@@ -1438,25 +1437,6 @@ func checkWritableDir(path string) error {
 		return err
 	}
 	return os.Remove(name)
-}
-
-func clearAbandonedSessions(root string) {
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		log.Printf("Не удалось проверить старые сессии: %v", err)
-		return
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || (len(entry.Name()) != 8 && len(entry.Name()) != 16) {
-			continue
-		}
-		if _, err := hex.DecodeString(entry.Name()); err != nil {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
-			log.Printf("Не удалось удалить старую сессию %s: %v", entry.Name(), err)
-		}
-	}
 }
 
 func (d *downloader) validAudioPath(sessionDir, path string) (string, bool) {
@@ -1592,7 +1572,7 @@ func humanizeError(message string) string {
 		return "Не установлен ffmpeg: без него не получится сконвертировать аудио."
 	}
 	if line := bestErrorLine(message); line != "" {
-		return shortenRunes(line, 300)
+		return shortenRunes(redactTraceText(line), 300)
 	}
 	return "Неизвестная ошибка yt-dlp."
 }

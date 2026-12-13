@@ -246,3 +246,47 @@ func TestHealthTracksTelegramPolling(t *testing.T) {
 	status.lastSuccess.Store(&stale)
 	check(false)
 }
+
+func TestQueueWriteReadinessAndRecovery(t *testing.T) {
+	a, s := newMetricsTestApp(t)
+	status := &updatePollStatus{}
+	a.pollStatus = status
+	now := time.Now()
+	status.lastSuccess.Store(&now)
+	ctx := t.Context()
+	u := tgbotapi.Update{UpdateID: 123, Message: batchMessage("test")}
+	if _, err := s.persistUpdate(ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	toggle := func(mode string) {
+		t.Helper()
+		if _, err := s.db.Exec(`PRAGMA query_only=` + mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	toggle("ON")
+	if r, ok := a.health(ctx); ok || r.Database != "error" {
+		t.Fatal(r)
+	}
+	done := make(chan struct{})
+	go func() { defer close(done); status.finish(ctx, s, u.UpdateID, true) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for status.finishing.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	toggle("OFF")
+	if status.healthy(time.Now()) {
+		t.Fatal("acknowledgement still pending")
+	}
+	select {
+	case <-done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("retry timed out")
+	}
+	if pending, err := s.pendingUpdates(ctx); err != nil || len(pending) != 0 {
+		t.Fatal(pending, err)
+	}
+	if r, ok := a.health(ctx); !ok {
+		t.Fatal(r)
+	}
+}
