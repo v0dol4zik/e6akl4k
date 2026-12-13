@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -116,5 +117,42 @@ func TestRateLimiterWindow(t *testing.T) {
 	time.Sleep(25 * time.Millisecond)
 	if ok, _ := limiter.Allow(1); !ok {
 		t.Fatal("request after window rejected")
+	}
+}
+
+func TestLargeLimiterSweepsOncePerWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewRateLimiter(1, time.Minute)
+		for i := range 10002 {
+			r.Allow(int64(i))
+		}
+		deadline := r.nextSweep
+		time.Sleep(time.Second)
+		if ok, _ := r.Allow(1); ok || r.nextSweep != deadline || deadline.IsZero() {
+			t.Fatal("repeated scan or limit bypass")
+		}
+		const recent = 20000
+		r.Allow(recent)
+		time.Sleep(59 * time.Second)
+		if ok, _ := r.Allow(1); !ok || len(r.buckets) != 2 {
+			t.Fatal("expired window not reclaimed")
+		}
+		if ok, retry := r.Allow(recent); ok || retry != time.Second {
+			t.Fatalf("sweep changed active limit: ok=%v retry=%v", ok, retry)
+		}
+		time.Sleep(time.Second)
+		if ok, _ := r.Allow(recent); !ok {
+			t.Fatal("individual expiry must not wait for global sweep")
+		}
+	})
+}
+
+func BenchmarkRateLimiterLargeWindow(b *testing.B) {
+	r := NewRateLimiter(12, time.Minute)
+	for i := range 20000 {
+		r.Allow(int64(i))
+	}
+	for b.Loop() {
+		r.Allow(1)
 	}
 }
