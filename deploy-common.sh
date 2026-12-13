@@ -16,18 +16,29 @@ compose_image() {
 }
 
 read_image_state_file() {
-  local path="$state_dir/$1" value
-  if $SUDO test -e "$path" || $SUDO test -L "$path"; then
-    if ! $SUDO test -f "$path" || ! value="$($SUDO cat -- "$path")" || [[ -z "$value" ]]; then
-      echo "Некорректный файл состояния: $path" >&2
-      return 1
-    fi
-    printf '%s\n' "$value"
+  local path="$state_dir/$1" kind
+  # Unlike test -e, a successful directory scan distinguishes ENOENT from errors.
+  kind="$($SUDO find "$state_dir" -mindepth 1 -maxdepth 1 -name "$1" -printf '%y')" || return
+  [[ -n "$kind" ]] || return 0
+  # Validate before command substitution strips trailing newlines and NULs.
+  if [[ "$kind" != f ]] || ! $SUDO cat -- "$path" | LC_ALL=C awk -v file="$1" '
+    NR > 1 && (file != "images" || NR > 2) { exit 1 }
+    NR == 1 && !length { exit 1 }
+    /[^[:graph:]]/ || /^-/ { exit 1 }
+    { print }
+    END { if (!NR || (file == "images" && NR != 2)) exit 1 }
+  '; then
+    echo "Некорректный файл состояния: $path" >&2
+    return 1
   fi
 }
 
 load_image_state() {
-  local saved image
+  local saved kind
+  kind="$($SUDO find "$PROJECT_DIR" -mindepth 1 -maxdepth 1 -name .deploy -printf '%y')" || return
+  state_current="" state_previous=""
+  [[ -n "$kind" ]] || return 0
+  [[ "$kind" == d ]] || { echo "Некорректный каталог состояния: $state_dir" >&2; return 1; }
   saved="$(read_image_state_file images)" || return
   if [[ -n "$saved" ]]; then
     state_current="${saved%%$'\n'*}"
@@ -36,16 +47,6 @@ load_image_state() {
   else
     state_current="$(read_image_state_file current-image)" || return
     state_previous="$(read_image_state_file previous-image)" || return
-  fi
-  for image in "$state_current" "$state_previous"; do
-    if [[ "$image" == -* || "$image" == *[[:space:]]* ]]; then
-      echo "Некорректный образ в состоянии деплоя: $state_dir" >&2
-      return 1
-    fi
-  done
-  if [[ -z "$state_current" && -n "$saved" ]]; then
-    echo "Не сохранён текущий образ: $state_dir/images" >&2
-    return 1
   fi
 }
 
