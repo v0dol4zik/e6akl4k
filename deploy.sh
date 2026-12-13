@@ -18,9 +18,13 @@ done
 local_build=false
 if [[ -z "$TARGET_IMAGE" ]]; then
   local_build=true
-  if version="$(git -C "$PROJECT_DIR" rev-parse --short=12 HEAD 2>/dev/null)"; then
+  build_args=()
+  # An unpacked archive may itself live under an unrelated Git checkout.
+  if [[ -e "$PROJECT_DIR/.git" ]] && version="$(git -C "$PROJECT_DIR" rev-parse --short=12 HEAD 2>/dev/null)"; then
+    commit_date="$(git -C "$PROJECT_DIR" show -s --no-show-signature --format=%cs "$version")"
     worktree="$(git -C "$PROJECT_DIR" status --porcelain=v1 --untracked-files=normal)"
     if [[ -n "$worktree" ]]; then version="$version-dirty"; fi
+    build_args=(--build-arg "BUILD_COMMIT=$version" --build-arg "BUILD_DATE=$commit_date")
   else
     version=local
   fi
@@ -33,7 +37,7 @@ previous_image="$(active_image "$TARGET_IMAGE")"
 
 if [[ "$local_build" == true ]]; then
   echo "Собираю локальный образ $TARGET_IMAGE"
-  compose_image "$TARGET_IMAGE" build --pull
+  compose_image "$TARGET_IMAGE" build --pull "${build_args[@]}"
 elif ! $SUDO docker image inspect -- "$TARGET_IMAGE" >/dev/null 2>&1; then
   echo "Получаю образ $TARGET_IMAGE"
   $SUDO docker pull -- "$TARGET_IMAGE"

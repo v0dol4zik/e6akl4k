@@ -58,6 +58,10 @@ func loadEnv(path string) error {
 }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(buildVersion())
+		return
+	}
 	log.SetOutput(diagnosticWriter{os.Stderr})
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
 	if err := loadEnv(".env"); err != nil {

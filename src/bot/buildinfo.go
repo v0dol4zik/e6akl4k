@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// buildCommit and buildDate are filled by `git archive` through the export-subst attribute in
-// .gitattributes, so an image built from an archive knows its commit without a .git directory.
+// Checkout deployments inject these with -ldflags -X. git archive substitutes
+// the placeholders via .gitattributes instead. Neither needs .git in the image.
 var (
 	buildCommit = "$Format:%h$"
 	buildDate   = "$Format:%cs$"
@@ -20,7 +20,7 @@ var (
 // processStarted is the uptime origin shown by the status message.
 var processStarted = time.Now()
 
-// buildVersion returns "<commit> (<date>)" for archive builds, the VCS revision embedded by
+// buildVersion returns "<commit> (<date>)" for Docker/archive builds, the VCS revision embedded by
 // `go build` inside a checkout, or "dev".
 func buildVersion() string {
 	commit, date := buildCommit, buildDate
