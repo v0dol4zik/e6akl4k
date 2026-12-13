@@ -51,7 +51,7 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 			if errors.Is(queueErr, queue.ErrFull) && a.store != nil {
 				a.store.increment(a.ctx, "queue_rejected")
 			}
-			a.handleQueueError(message.Chat.ID, lang, queueErr, errorReport{Stage: "preview", UserID: message.From.ID, URL: rawURL})
+			a.finishLookupStop(ctx, message.Chat.ID, status, lang, queueErr)
 			return
 		}
 		if requiresMusicResolution(rawURL) {
@@ -59,7 +59,9 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 			if kind := musicCollectionKind(rawURL); kind != "" {
 				result, handled, collectionErr := musicServiceTracklist(ctx, rawURL, true)
 				release()
-				a.presentMusicCollection(message, rawURL, kind, result, handled, collectionErr, status, lang)
+				if !a.finishLookupStop(ctx, message.Chat.ID, status, lang, collectionErr) {
+					a.presentMusicCollection(message, rawURL, kind, result, handled, collectionErr, status, lang)
+				}
 				return
 			}
 		}
@@ -69,6 +71,9 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 			preview, err = a.inspectURL(ctx, rawURL)
 		}
 		release()
+	}
+	if a.finishLookupStop(ctx, message.Chat.ID, status, lang, err) {
+		return
 	}
 	if err != nil {
 		a.reportError(errorReport{Stage: "preview", ChatID: message.Chat.ID, UserID: message.From.ID, URL: rawURL, Error: err.Error()})
@@ -86,6 +91,7 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 	key, err := a.storeURL(pendingURL{URL: rawURL, ChatID: message.Chat.ID, UserID: message.From.ID, Preview: preview, operation: operation})
 	if err != nil {
 		log.Printf("save pending URL: %v", err)
+		a.replaceStatusText(message.Chat.ID, status, locale.Text("internal_id_error", lang))
 		return
 	}
 	if !preview.IsPlaylist {
@@ -172,6 +178,33 @@ func (a *app) presentMusicCollection(message *tgbotapi.Message, rawURL, kind str
 	a.sendText(chatID, text, "HTML", markup)
 }
 
+// A stopped app leaves the update pending for recovery. A stopped lookup alone
+// finishes its progress message, even if the extractor flattened the context error.
+func (a *app) finishLookupStop(ctx context.Context, chatID int64, status *tgbotapi.Message, lang string, err error) bool {
+	if err == nil {
+		return false
+	}
+	if a.ctx.Err() != nil {
+		return true
+	}
+	if cause := ctx.Err(); cause != nil {
+		err = cause
+	}
+	var key string
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		key = "export_timeout"
+	case errors.Is(err, context.Canceled):
+		key = "cancelled"
+	case errors.Is(err, queue.ErrFull):
+		key = "queue_full"
+	default:
+		return false
+	}
+	a.replaceStatusText(chatID, status, locale.Text(key, lang))
+	return true
+}
+
 func (a *app) handlePrivateSearch(message *tgbotapi.Message, query, lang string) {
 	query = strings.TrimSpace(query)
 	if len([]rune(query)) < inlineMinQueryLen {
@@ -186,13 +219,17 @@ func (a *app) presentSearchResults(chatID, userID int64, query, lang string, sta
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 	defer cancel()
 	candidates, err := a.runRankedLookup(ctx, query, expectedDuration)
+	if a.finishLookupStop(ctx, chatID, status, lang, err) {
+		return
+	}
 	if errors.Is(err, errNothingFound) {
 		// A query with no results is an answer, not a failure to report.
 		a.replaceStatusText(chatID, status, locale.Text("nothing_found", lang))
 		return
 	}
 	if err != nil {
-		a.handleQueueError(chatID, lang, err, errorReport{Stage: "search", UserID: userID, Query: query})
+		a.reportError(errorReport{Stage: "search", ChatID: chatID, UserID: userID, Query: query, Error: err.Error()})
+		a.replaceStatusText(chatID, status, locale.Text("search_error", lang))
 		return
 	}
 	if a.store != nil {
@@ -215,7 +252,7 @@ func (a *app) presentSearchResults(chatID, userID int64, query, lang string, sta
 		}
 	}
 	if len(keys) == 0 {
-		a.sendText(chatID, locale.Text("nothing_found", lang), "", nil)
+		a.replaceStatusText(chatID, status, locale.Text("nothing_found", lang))
 		return
 	}
 	prefix := searchResultsHeader(resolved, lang)
