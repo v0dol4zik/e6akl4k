@@ -125,12 +125,12 @@ func (a *app) startStatusMonitor(ctx context.Context) {
 	}
 	monitor := newStatusMonitor(reporter.chatID)
 	if a.downloader != nil {
-		monitor.installedYtdlp = a.downloader.ytdlpVersion
+		monitor.installedYtdlp = func() string { return a.downloader.ytdlpVersion(ctx) }
 	}
 	go func() {
 		ticker := time.NewTicker(statusMonitorInterval)
 		defer ticker.Stop()
-		for {
+		for ctx.Err() == nil {
 			a.statusTick(ctx, monitor)
 			select {
 			case <-ctx.Done():
@@ -148,6 +148,9 @@ func (a *app) statusTick(ctx context.Context, m *statusMonitor) {
 	}
 	now := m.clock()
 	components := a.statusComponents(ctx, m, now)
+	if ctx.Err() != nil {
+		return
+	}
 	a.announceStatusChanges(ctx, m, components, now)
 	text, stable := a.renderStatus(ctx, m, components, now, locale.Default)
 	a.publishStatus(ctx, m, text, stable, now)
@@ -463,9 +466,9 @@ func (a *app) announceStatusChanges(ctx context.Context, m *statusMonitor, compo
 		switch {
 		case component.Level != previous.Level:
 			next = statusComponentState{Level: component.Level, Since: now.Unix()}
-			next.Alerted = a.sendStatusAlert(m, component, previous, now)
+			next.Alerted = a.sendStatusAlert(ctx, m, component, previous, now)
 		case component.Level == statusFail && !previous.Alerted:
-			next.Alerted = a.sendStatusAlert(m, component, previous, now)
+			next.Alerted = a.sendStatusAlert(ctx, m, component, previous, now)
 		}
 		if next != previous || !known {
 			changed = true
@@ -479,7 +482,7 @@ func (a *app) announceStatusChanges(ctx context.Context, m *statusMonitor, compo
 	}
 }
 
-func (a *app) sendStatusAlert(m *statusMonitor, component statusComponent, previous statusComponentState, now time.Time) bool {
+func (a *app) sendStatusAlert(ctx context.Context, m *statusMonitor, component statusComponent, previous statusComponentState, now time.Time) bool {
 	lang := locale.Default
 	var text string
 	loud := false
@@ -502,7 +505,7 @@ func (a *app) sendStatusAlert(m *statusMonitor, component statusComponent, previ
 	message.ParseMode = "HTML"
 	message.DisableWebPagePreview = true
 	message.DisableNotification = !loud
-	if _, err := telegram.Send(a.bot, message); err != nil {
+	if _, err := telegram.SendContext(ctx, a.bot, message); err != nil {
 		log.Printf("Не удалось отправить уведомление о статусе %s: %v", component.Key, err)
 		return false
 	}
@@ -561,7 +564,7 @@ func (a *app) publishStatus(ctx context.Context, m *statusMonitor, text, stable 
 		edit := tgbotapi.NewEditMessageText(m.chatID, m.messageID, text)
 		edit.ParseMode = "HTML"
 		edit.DisableWebPagePreview = true
-		_, err := telegram.Request(a.bot, edit)
+		_, err := telegram.RequestContext(ctx, a.bot, edit)
 		if err == nil || strings.Contains(err.Error(), "message is not modified") {
 			m.stable, m.lastEdit = stable, now
 			return
@@ -576,7 +579,7 @@ func (a *app) publishStatus(ctx context.Context, m *statusMonitor, text, stable 
 	message.ParseMode = "HTML"
 	message.DisableWebPagePreview = true
 	message.DisableNotification = true
-	sent, err := telegram.Send(a.bot, message)
+	sent, err := telegram.SendContext(ctx, a.bot, message)
 	if err != nil {
 		log.Printf("Отправить сообщение статуса в чат %d: %v", m.chatID, err)
 		return
@@ -584,13 +587,13 @@ func (a *app) publishStatus(ctx context.Context, m *statusMonitor, text, stable 
 	m.messageID, m.stable, m.lastEdit = sent.MessageID, stable, now
 	_ = a.store.setMetadata(ctx, statusMessageKey, strconv.FormatInt(m.chatID, 10)+":"+strconv.Itoa(sent.MessageID))
 	pin := tgbotapi.PinChatMessageConfig{ChatID: m.chatID, MessageID: sent.MessageID, DisableNotification: true}
-	if _, err := telegram.Request(a.bot, pin); err != nil {
+	if _, err := telegram.RequestContext(ctx, a.bot, pin); err != nil {
 		log.Printf("Закрепить сообщение статуса в чате %d: %v", m.chatID, err)
-		if !m.pinWarned {
+		if ctx.Err() == nil && !m.pinWarned {
 			m.pinWarned = true
 			for _, adminID := range a.administratorIDs(ctx) {
 				lang := a.langOrDefault(adminID)
-				a.sendText(adminID, locale.Text("status_pin_failed", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
+				a.sendTextContext(ctx, adminID, locale.Text("status_pin_failed", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			}
 		}
 	}

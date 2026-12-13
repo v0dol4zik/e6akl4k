@@ -32,7 +32,7 @@ func (a *app) startErrorDigest(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(tick)
 		defer ticker.Stop()
-		for {
+		for ctx.Err() == nil {
 			a.maybePostErrorDigest(ctx, reporter.chatID, interval, time.Now())
 			select {
 			case <-ctx.Done():
@@ -74,7 +74,7 @@ func (a *app) maybePostErrorDigest(ctx context.Context, chatID int64, interval t
 		message.ParseMode = "HTML"
 		message.DisableWebPagePreview = true
 		message.DisableNotification = true
-		if _, err := telegram.Send(a.bot, message); err != nil {
+		if _, err := telegram.SendContext(ctx, a.bot, message); err != nil {
 			log.Printf("Не удалось отправить сводку ошибок в чат %d: %v", chatID, err)
 			return
 		}

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"log"
 	"log/slog"
 	"net"
@@ -115,9 +116,8 @@ func main() {
 		log.Fatalf("Не удалось открыть SQLite: %v", err)
 	}
 	defer state.Close()
-	if err := state.cleanup(context.Background(), cfg.CacheTTL); err != nil {
-		log.Printf("Очистить старый кэш: %v", err)
-	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	telegramHTTP := telegram.RedactingClient{Client: &http.Client{
 		Transport: telegram.DeadlineTransport{Base: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
@@ -127,52 +127,39 @@ func main() {
 			IdleConnTimeout:       90 * time.Second,
 		}, RequestLimit: telegramRequestTimeout, UploadLimit: telegramUploadTimeout, PollLimit: telegramPollTimeout},
 	}, Secrets: []string{cfg.BotToken}}
-	bot, err := connectTelegram(context.Background(), cfg, telegramHTTP, state)
-	if err != nil {
-		log.Fatalf("Не удалось подключиться к Telegram: %v", err)
+	bot, err := prepareStartup(ctx, cfg, telegramHTTP, state)
+	if ctx.Err() != nil {
+		return
 	}
-	if _, err := bot.Request(tgbotapi.DeleteWebhookConfig{DropPendingUpdates: cfg.DropPendingUpdates}); err != nil {
-		log.Fatalf("Не удалось удалить webhook: %v", err)
+	if err != nil {
+		log.Fatal(err)
 	}
 	log.Printf("Бот @%s запущен", bot.Self.UserName)
-	adminIDs := make(map[int64]bool, len(cfg.AdminIDs))
-	for id := range cfg.AdminIDs {
-		adminIDs[id] = true
-	}
-	if records, adminErr := state.admins(context.Background()); adminErr == nil {
-		for _, record := range records {
-			adminIDs[record.UserID] = true
-		}
-	}
-	registerBotCommands(bot, adminIDs, cfg.LastfmAPIKey != "")
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	bot.Client = telegram.RetryClient{HTTPClient: bot.Client, Shutdown: ctx.Done()}
-	startMediaMetricsRecorder(ctx, state)
-	go state.runCleanup(ctx, cfg.CacheTTL, 10*time.Minute)
+	// Startup requests follow SIGTERM. Deliveries retain their own cancellation
+	// and confirmation semantics, including after shutdown has begun.
+	bot.Client = telegram.RetryClient{HTTPClient: telegramHTTP, Shutdown: ctx.Done()}
 	application := newAppWithServices(ctx, bot, dl, state, cfg)
 	application.pollStatus = &updatePollStatus{}
 	dl.onCookieRetry = application.reportCookieRetry
-	go dl.ytdlpVersion()
-	application.startErrorReporter(ctx)
-	application.startErrorDigest(ctx)
-	application.startStatusMonitor(ctx)
-	_ = startHTTPServer(ctx, application, cfg.HTTPAddr)
-	application.startDiskMonitor(ctx)
 	if cfg.CacheChatID != 0 {
 		application.inline = newInlineService(state, cfg.CacheTTL)
 		log.Printf("Inline-режим включён, cache-чат: %d", cfg.CacheChatID)
 	} else {
 		log.Print("CACHE_CHAT_ID/INLINE_CACHE_CHAT_ID не задан: inline-режим отключён")
 	}
-	if cfg.DropPendingUpdates {
-		if err := state.discardPendingUpdates(ctx); err != nil {
-			log.Fatalf("Сбросить локальную очередь Telegram updates: %v", err)
-		}
+	if ctx.Err() != nil {
+		return
 	}
-	if err := state.restorePersistedUpdates(ctx); err != nil {
-		log.Fatalf("Восстановить незавершённые Telegram updates: %v", err)
+	startMediaMetricsRecorder(ctx, state)
+	go state.runCleanup(ctx, cfg.CacheTTL, 10*time.Minute)
+	go dl.ytdlpVersion(ctx)
+	application.startErrorReporter(ctx)
+	application.startErrorDigest(ctx)
+	application.startStatusMonitor(ctx)
+	_ = startHTTPServer(ctx, application, cfg.HTTPAddr)
+	application.startDiskMonitor(ctx)
+	if ctx.Err() != nil {
+		return
 	}
 	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
 	process := func(update tgbotapi.Update) {
@@ -205,7 +192,7 @@ func main() {
 			return true
 		})
 	})
-	startUpdatePoller(ctx, bot, state, application.pollStatus, func(update tgbotapi.Update) {
+	application.startPolling(ctx, &handlers, func(update tgbotapi.Update) {
 		wake := normalWake
 		if priorityUpdate(update) {
 			wake = priorityWake
@@ -216,14 +203,59 @@ func main() {
 		}
 	})
 	<-ctx.Done()
+	waitForHandlers(&handlers, cfg.ShutdownTimeout)
+	log.Print("Бот остановлен")
+}
+
+// Finish all blocking setup before launching services or exposing readiness.
+func prepareStartup(ctx context.Context, cfg config, client tgbotapi.HTTPClient, state *store) (*tgbotapi.BotAPI, error) {
+	if err := state.cleanup(ctx, cfg.CacheTTL); err != nil {
+		log.Printf("Очистить старый кэш: %v", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	bot, err := connectTelegram(ctx, cfg, client, state)
+	if err != nil {
+		return nil, fmt.Errorf("Не удалось подключиться к Telegram: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, err := bot.Request(tgbotapi.DeleteWebhookConfig{DropPendingUpdates: cfg.DropPendingUpdates}); err != nil {
+		return nil, fmt.Errorf("Не удалось удалить webhook: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if cfg.DropPendingUpdates {
+		if err := state.discardPendingUpdates(ctx); err != nil {
+			return nil, fmt.Errorf("Сбросить локальную очередь Telegram updates: %w", err)
+		}
+	}
+	if err := state.restorePersistedUpdates(ctx); err != nil {
+		return nil, fmt.Errorf("Восстановить незавершённые Telegram updates: %w", err)
+	}
+	return bot, ctx.Err()
+}
+
+func (a *app) startPolling(ctx context.Context, handlers *sync.WaitGroup, notify func(tgbotapi.Update)) {
+	if ctx.Err() != nil {
+		return
+	}
+	pollDone := startUpdatePoller(ctx, a.bot, a.store, a.pollStatus, notify)
+	handlers.Go(func() { <-pollDone })
+	handlers.Go(func() { a.registerBotCommands(ctx) })
+}
+
+func waitForHandlers(handlers *sync.WaitGroup, timeout time.Duration) {
 	finished := make(chan struct{})
 	go func() { handlers.Wait(); close(finished) }()
 	select {
 	case <-finished:
-	case <-time.After(cfg.ShutdownTimeout):
-		log.Printf("Не все обработчики успели завершиться за %s", cfg.ShutdownTimeout)
+	case <-time.After(timeout):
+		log.Printf("Не все обработчики успели завершиться за %s", timeout)
 	}
-	log.Print("Бот остановлен")
 }
 
 // A full in-memory queue must not block getUpdates: Telegram can put a cancel
@@ -309,8 +341,14 @@ func startUpdatePoller(ctx context.Context, bot *tgbotapi.BotAPI, state *store, 
 	}
 	go func() {
 		defer close(done)
+		defer status.lastSuccess.Store(nil)
+		poller := *bot
+		poller.Client = telegram.ClientWithContext(ctx, bot.Client)
 		for ctx.Err() == nil {
-			updates, err := bot.GetUpdates(config)
+			updates, err := poller.GetUpdates(config)
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil {
 				status.lastSuccess.Store(nil)
 				log.Printf("Получить Telegram updates: %v", err)
@@ -360,36 +398,45 @@ func (slogWriter) Write(p []byte) (int, error) {
 // registerBotCommands publishes the command menu. /lastfm is listed only when LASTFM_API_KEY is
 // set; admin commands are never listed, but admins get the same per-chat menu so that a chat
 // scope left over from an older release is overwritten.
-func registerBotCommands(bot *tgbotapi.BotAPI, admins map[int64]bool, lastfm bool) {
-	defaultScope := tgbotapi.NewBotCommandScopeDefault()
-	if _, err := bot.Request(tgbotapi.NewSetMyCommands(botCommands(locale.Default, lastfm)...)); err != nil {
-		log.Printf("Установить команды: %v", err)
+func (a *app) registerBotCommands(parent context.Context) {
+	ctx, cancel := context.WithTimeout(parent, telegramRequestTimeout)
+	defer cancel()
+	if !a.registerCommandScope(ctx, tgbotapi.NewBotCommandScopeDefault()) {
+		return
 	}
-	for _, lang := range locale.Order {
-		config := tgbotapi.NewSetMyCommandsWithScopeAndLanguage(defaultScope, lang, botCommands(lang, lastfm)...)
-		if _, err := bot.Request(config); err != nil {
-			log.Printf("Установить команды для языка %s: %v", lang, err)
+	for _, id := range a.administratorIDs(ctx) {
+		if !a.registerCommandScope(ctx, tgbotapi.NewBotCommandScopeChat(id)) {
+			return
 		}
-	}
-	for adminID := range admins {
-		registerChatCommands(bot, adminID, lastfm)
 	}
 }
 
-func registerChatCommands(bot *tgbotapi.BotAPI, chatID int64, lastfm bool) {
-	if bot == nil {
-		return
+func (a *app) registerChatCommands(id int64) {
+	ctx, cancel := context.WithTimeout(a.ctx, telegramRequestTimeout)
+	defer cancel()
+	a.registerCommandScope(ctx, tgbotapi.NewBotCommandScopeChat(id))
+}
+
+// Startup, addition and removal deliberately write identical public menus.
+// A stale snapshot can repeat a write, but can neither change it nor grant access.
+func (a *app) registerCommandScope(ctx context.Context, scope tgbotapi.BotCommandScope) bool {
+	if a.bot == nil {
+		return false
 	}
-	scope := tgbotapi.NewBotCommandScopeChat(chatID)
-	if _, err := bot.Request(tgbotapi.NewSetMyCommandsWithScope(scope, botCommands(locale.Default, lastfm)...)); err != nil {
-		log.Printf("Установить команды %d: %v", chatID, err)
-	}
-	for _, lang := range locale.Order {
-		config := tgbotapi.NewSetMyCommandsWithScopeAndLanguage(scope, lang, botCommands(lang, lastfm)...)
-		if _, err := bot.Request(config); err != nil {
-			log.Printf("Установить команды %d для языка %s: %v", chatID, lang, err)
+	for _, lang := range append([]string{""}, locale.Order...) {
+		if ctx.Err() != nil {
+			return false
+		}
+		commands := botCommands(firstNonEmpty(lang, locale.Default), a.cfg.LastfmAPIKey != "")
+		config := tgbotapi.NewSetMyCommandsWithScopeAndLanguage(scope, lang, commands...)
+		if _, err := telegram.RequestContext(ctx, a.bot, config); err != nil {
+			log.Printf("Установить команды (чат %d, язык %q): %v", scope.ChatID, lang, err)
+			if apiErr, ok := telegram.APIError(err); ok && apiErr.RetryAfter > 0 {
+				return false
+			}
 		}
 	}
+	return ctx.Err() == nil
 }
 
 func botCommands(lang string, lastfm bool) []tgbotapi.BotCommand {

@@ -30,7 +30,11 @@ func (a *app) administratorIDs(ctx context.Context) []int64 {
 		set[id] = true
 	}
 	if a.store != nil {
-		if records, err := a.store.admins(ctx); err == nil {
+		if records, err := a.store.admins(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Printf("Получить список администраторов: %v", err)
+			}
+		} else {
 			for _, record := range records {
 				set[record.UserID] = true
 			}
@@ -231,7 +235,7 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 		}
 		if changed {
 			a.store.audit(a.ctx, message.From.ID, "addadmin", target, "")
-			registerChatCommands(a.bot, target, a.cfg.LastfmAPIKey != "")
+			a.registerChatCommands(target)
 			a.adminDone(message, "addadmin", target)
 		} else {
 			a.adminNoChange(message, target)
@@ -253,7 +257,7 @@ func (a *app) handleAdminCommand(message *tgbotapi.Message) bool {
 		}
 		if changed {
 			a.store.audit(a.ctx, message.From.ID, "deladmin", target, "")
-			registerChatCommands(a.bot, target, a.cfg.LastfmAPIKey != "")
+			a.registerChatCommands(target)
 			a.adminDone(message, "deladmin", target)
 		} else {
 			a.adminNoChange(message, target)

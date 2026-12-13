@@ -4,6 +4,8 @@ services:
     build: .
     restart: unless-stopped
     init: true
+    # Compose truncates to whole seconds for Engine. Keep at least 10s extra.
+    stop_grace_period: "${SHUTDOWN_TIMEOUT:-30s}11s"
     # The local Bot API stores downloads with group 101. The shared volume is read-only,
     # and voice recognition opens only paths inside this bot's token directory.
     group_add:
@@ -14,6 +16,7 @@ services:
       YTDLP_COOKIES_FILE: /app/cookies.txt
       VK_COOKIES_FILE: /app/vk-cookies.txt
       YANDEX_COOKIES_FILE: /app/yandex-cookies.txt
+      SHUTDOWN_TIMEOUT: "${SHUTDOWN_TIMEOUT:-30s}"
       HTTP_ADDR: 0.0.0.0:8080
       LOG_FORMAT: json
     volumes:
