@@ -2,11 +2,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 func TestProgressFileCanBeReopenedAndReportsBytes(t *testing.T) {
@@ -36,5 +40,57 @@ func TestProgressFileCanBeReopenedAndReportsBytes(t *testing.T) {
 		}
 	default:
 		t.Fatal("upload progress was not reported")
+	}
+}
+
+func TestProgressStopDuringEdit(t *testing.T) {
+	for _, mode := range []string{"in flight", "ignores cancellation", "retry after"} {
+		t.Run(mode, func(t *testing.T) {
+			h := newBatchHarness(t)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				started, release := make(chan struct{}), make(chan struct{})
+				attempts := 0
+				h.app.bot.Client = handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					attempts++
+					if attempts == 1 {
+						close(started)
+					}
+					switch mode {
+					case "in flight":
+						<-r.Context().Done()
+					case "ignores cancellation":
+						<-release
+					case "retry after":
+						fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"busy","parameters":{"retry_after":3600}}`)
+						return
+					}
+					fmt.Fprint(w, `{"ok":true,"result":{"message_id":1}}`)
+				})}
+				msg := batchCallback("").Message
+				reporter := newStatusReporter(ctx, h.app, msg, "en", "cancel")
+				reporter.stage("progress")
+				<-started
+				synctest.Wait()
+				reporter.stage("stale")
+				start := time.Now()
+				cancel()
+				target := reporter.close()
+				elapsed := time.Since(start)
+				if mode == "ignores cancellation" {
+					if target != nil || elapsed != cancelFeedbackTimeout {
+						t.Errorf("target=%v wait=%v", target, elapsed)
+					}
+				} else if target != msg || elapsed != 0 {
+					t.Errorf("target=%v wait=%v", target, elapsed)
+				}
+				close(release)
+				<-reporter.done
+				if attempts != 1 {
+					t.Errorf("progress attempts=%d", attempts)
+				}
+			})
+		})
 	}
 }

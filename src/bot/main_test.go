@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"musicbot/src/internal/locale"
@@ -724,7 +725,30 @@ func TestDeliveryCancelAbortsInFlightDocumentAndStopsNext(t *testing.T) {
 }
 
 func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
-	var retryShown atomic.Bool
+	for _, tc := range []struct {
+		name     string
+		fallback int
+	}{
+		{"timeout", 1},
+		{"shutdown", 0},
+		{"shutdown during fallback", 1},
+		{"missing", 1},
+		{"success", 0},
+		{"retry_after", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				testCacheQueueFull(t, tc.name, tc.fallback)
+			})
+		})
+	}
+}
+
+func testCacheQueueFull(t *testing.T, mode string, wantFallback int) {
+	ctx, shutdown := context.WithCancel(context.Background())
+	defer shutdown()
+	const key = "selection"
+	var edits, sends, messages int
 	bot, err := tgbotapi.NewBotAPIWithClient("token", "https://telegram.test/bot%s/%s", handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if filepath.Base(r.URL.Path) == "getMe" {
@@ -734,8 +758,52 @@ func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
 		if err := r.ParseForm(); err != nil {
 			t.Error(err)
 		}
-		if r.FormValue("text") == locale.Text("queue_full", "en") && strings.Contains(r.FormValue("reply_markup"), "selection") {
-			retryShown.Store(true)
+		method := filepath.Base(r.URL.Path)
+		switch method {
+		case "sendMessage":
+			messages++
+		case "editMessageText":
+		default:
+			t.Errorf("unexpected Telegram method %s", method)
+		}
+		if r.FormValue("text") == locale.Text("queue_full", "en") {
+			if !strings.Contains(r.FormValue("reply_markup"), `"dl:mp3:320:selection"`) || r.FormValue("chat_id") != "10" {
+				t.Errorf("wrong retry keyboard: %v", r.Form)
+			}
+			switch method {
+			case "editMessageText":
+				edits++
+				if r.FormValue("message_id") != "2" {
+					t.Error("wrong status target")
+				}
+				switch mode {
+				case "timeout", "shutdown", "shutdown during fallback":
+					if mode == "shutdown" {
+						time.AfterFunc(time.Millisecond, shutdown)
+					}
+					<-r.Context().Done()
+					return
+				case "missing":
+					fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"message to edit not found"}`)
+					return
+				case "retry_after":
+					fmt.Fprint(w, `{"ok":false,"error_code":429,"description":"busy","parameters":{"retry_after":3600}}`)
+					return
+				}
+			case "sendMessage":
+				sends++
+				if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) <= 0 || time.Until(deadline) > cancelFeedbackTimeout {
+					t.Error("fallback needs a live bounded context")
+				}
+				if mode == "shutdown during fallback" {
+					time.AfterFunc(time.Millisecond, shutdown)
+					<-r.Context().Done()
+					if !errors.Is(r.Context().Err(), context.Canceled) {
+						t.Error("shutdown did not interrupt fallback")
+					}
+					return
+				}
+			}
 		}
 		fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":10,"type":"private"},"text":"status"}}`)
 	})})
@@ -747,20 +815,28 @@ func TestCacheChannelQueueFullRestoresDownloadChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer state.Close()
-	ctx := context.Background()
+
 	a := newAppWithServices(ctx, bot, &downloader{downloadDir: t.TempDir()}, state, config{CacheChatID: -100, DownloadWorkers: 1, DownloadQueueSize: 0})
 	_, release, err := a.downloads.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer release()
-	const key = "selection"
 	pending := pendingURL{URL: "https://youtu.be/bbbbbbbbbbb", UserID: 10, ChatID: 10, ExpiresAt: time.Now().Add(time.Minute)}
 	a.restoreURL(key, pending)
 	a.downloadForActiveUser(10, 10, key, "mp3", "320", "en", nil)
-	got, ok := a.getURL(key, 10, 10)
-	if !ok || got.URL != pending.URL || !retryShown.Load() {
-		t.Fatalf("restored=%v pending=%+v retry shown=%v", ok, got, retryShown.Load())
+	if edits != 1 || sends != wantFallback || messages != 1+wantFallback {
+		t.Errorf("queue_full edits=%d fallback=%d total messages=%d; want 1 edit and %d fallback", edits, sends, messages, wantFallback)
+	}
+	if ctx.Err() == nil {
+		var status, reason string
+		if err := state.db.QueryRow(`SELECT status,error FROM download_history`).Scan(&status, &reason); err != nil || status != "queue_full" || reason == "" {
+			t.Fatalf("history status=%q reason=%q err=%v", status, reason, err)
+		}
+	}
+	got, ok := a.popURL(key, 10, 10)
+	if !ok || got.URL != pending.URL {
+		t.Fatalf("selection not retryable: %+v, ok=%v", got, ok)
 	}
 }
 

@@ -402,6 +402,10 @@ func TestDownloadFailureOrCancellationHasOneOutcome(t *testing.T) {
 				button.ID = "duplicate"
 				h.app.handleCallback(button)
 			}
+			feedbackMethod, feedbackText := "sendMessage", "delivery rejected"
+			if tc.cached {
+				feedbackMethod, feedbackText = "editMessageText", locale.Text("cache_delivery_unconfirmed", "en")
+			}
 			var attempts, acknowledgements int
 			h.app.bot.Client = handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch filepath.Base(r.URL.Path) {
@@ -420,8 +424,8 @@ func TestDownloadFailureOrCancellationHasOneOutcome(t *testing.T) {
 						fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"delivery rejected"}`)
 					}
 					return
-				case "sendMessage":
-					if tc.cancelAt == "feedback" && strings.Contains(r.FormValue("text"), "delivery rejected") {
+				case feedbackMethod:
+					if tc.cancelAt == "feedback" && strings.Contains(r.FormValue("text"), feedbackText) {
 						requestCancel()
 					}
 				case "answerCallbackQuery":
@@ -440,7 +444,7 @@ func TestDownloadFailureOrCancellationHasOneOutcome(t *testing.T) {
 			calls := checkDownloadOutcome(t, h, tc.wantStatus, 0)
 			var errorsShown, wantAck, wantErrors int
 			for _, call := range calls {
-				if call.method == "sendMessage" && strings.Contains(call.text, "delivery rejected") {
+				if call.method == feedbackMethod && strings.Contains(call.text, feedbackText) {
 					errorsShown++
 				}
 			}

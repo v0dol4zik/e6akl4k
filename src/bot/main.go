@@ -574,6 +574,12 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	historyStatus := "failed"
 	historyError := ""
 	historyKey := ""
+	historyTitle, historyArtist := pending.Preview.Title, pending.Preview.Artist
+	setDeliveredTrack := func(key, title, artist string) {
+		historyKey = firstNonEmpty(key, historyKey)
+		historyTitle = firstNonEmpty(title, historyTitle)
+		historyArtist = firstNonEmpty(artist, historyArtist)
+	}
 	if !pending.Preview.IsPlaylist && len(pending.Batch) == 0 {
 		historyKey = sourceCacheKey(pending.Preview.Extractor, pending.Preview.SourceID, format, quality)
 		if historyKey == "" {
@@ -630,7 +636,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	defer func() {
 		if a.store != nil {
-			a.store.recordDownload(a.ctx, userID, sourceHost(url), format+":"+quality, historyStatus, time.Since(historyStarted), historyError, historyKey, pending.Preview.Title, pending.Preview.Artist)
+			a.store.recordDownload(a.ctx, userID, sourceHost(url), format+":"+quality, historyStatus, time.Since(historyStarted), historyError, historyKey, historyTitle, historyArtist)
 			switch historyStatus {
 			case "delivered":
 				a.store.increment(a.ctx, "downloads_ok")
@@ -669,7 +675,38 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}
 	reporter := newStatusReporter(downloadCtx, a, status, lang, cancelKey)
-	defer reporter.close()
+	stopProgress := func() {
+		if status != nil && reporter.close() == nil {
+			status = nil
+		}
+	}
+	defer stopProgress()
+	finishCacheStatus := func(key string, markup *tgbotapi.InlineKeyboardMarkup) {
+		stopProgress()
+		text := locale.Text(key, lang)
+		if status != nil {
+			edit := tgbotapi.NewEditMessageText(status.Chat.ID, status.MessageID, text)
+			edit.ParseMode = "HTML"
+			edit.ReplyMarkup = markup
+			ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+			_, err := telegram.SendContext(ctx, a.bot, edit)
+			cancel()
+			if err == nil {
+				return
+			}
+			// SendContext already retries when possible. Don't bypass a remaining server delay.
+			if apiErr, ok := telegram.APIError(err); ok && apiErr.RetryAfter > 0 {
+				return
+			}
+		}
+		if a.ctx.Err() != nil {
+			return
+		}
+		// A stalled edit may have exhausted its entire deadline.
+		ctx, cancel := context.WithTimeout(a.ctx, cancelFeedbackTimeout)
+		defer cancel()
+		a.sendTextContext(ctx, chatID, text, "HTML", markup)
+	}
 	downloadCtx = withStatusReporter(downloadCtx, reporter)
 
 	finishDelivery := func(report deliveryReport, err error) bool {
@@ -694,9 +731,13 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		if report.Delivered > 0 {
 			a.sendText(chatID, locale.Text("disk_busy_partial", lang, "sent", strconv.Itoa(report.Delivered)), "", nil)
 		} else {
-			reporter.close()
 			a.restoreURL(urlKey, pending)
-			showStatus(locale.Text("disk_busy", lang), "", formatKeyboard(urlKey, lang))
+			if !pending.Preview.IsPlaylist && len(pending.Batch) == 0 {
+				finishCacheStatus("disk_busy", formatKeyboard(urlKey, lang))
+			} else {
+				stopProgress()
+				showStatus(locale.Text("disk_busy", lang), "", formatKeyboard(urlKey, lang))
+			}
 		}
 	}
 	if len(pending.Batch) > 0 {
@@ -720,15 +761,14 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	if !pending.Preview.IsPlaylist {
 		reporter.stage(locale.Text("stage_cache", lang))
-		if handled, deliveredKey, tooLarge, cacheErr := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
-			if status != nil {
-				a.editStatusMessage(status, locale.Text("queued", lang, "position", strconv.Itoa(position)))
-			}
+		if handled, delivered, tooLarge, cacheErr := a.tryCachedDownload(downloadCtx, chatID, pending, format, quality, lang, func(position int) {
+			reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position)))
 		}, reporter); handled {
 			switch {
-			case deliveredKey != "":
+			case delivered != nil:
 				receiptFrom(downloadCtx).confirm(1)
-				historyKey, historyStatus = deliveredKey, "delivered"
+				setDeliveredTrack(delivered.Key, delivered.Title, delivered.Artist)
+				historyStatus = "delivered"
 			case tooLarge:
 				historyStatus = "too_large"
 			case errors.Is(cacheErr, context.Canceled):
@@ -736,10 +776,16 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			case errors.Is(cacheErr, errDiskFull):
 				showDiskShortage(deliveryReport{})
 			case errors.Is(cacheErr, queue.ErrFull):
-				historyStatus, historyError = "queue_full", cacheErr.Error()
-				reporter.close()
+				historyStatus, historyError = "queue_full", queue.ErrFull.Error()
 				a.restoreURL(urlKey, pending)
-				showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
+				finishCacheStatus("queue_full", formatKeyboard(urlKey, lang))
+			case cacheErr != nil:
+				key := "cache_prepare_failed"
+				if errors.Is(cacheErr, errCacheDelivery) {
+					key = "cache_delivery_unconfirmed"
+				}
+				historyError = cacheErr.Error()
+				finishCacheStatus(key, nil)
 			}
 			return
 		}
@@ -913,6 +959,10 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	deliveryErr = firstError(deliveryErr, err)
 	if finishDelivery(report, deliveryErr) {
+		if historyStatus == "delivered" && !pending.Preview.IsPlaylist && len(results) == 1 {
+			result := results[0]
+			setDeliveredTrack(result.CacheKey, result.Title, result.Artist)
+		}
 		if errors.Is(deliveryErr, errDiskFull) {
 			showDiskShortage(report)
 			return
