@@ -415,6 +415,17 @@ func TestInlineQueryAnswersWithTrackTitles(t *testing.T) {
 	}
 }
 
+func TestInlineCachedAudioCaption(t *testing.T) {
+	h := newInlineHarness(t)
+	candidate := inlineCandidate{Title: "A & B <Песня>", Artist: `Группа "<b>" & друзья`, Duration: "3:25"}
+	h.app.answerInline("query", []interface{}{inlineResult("id", candidate, "cached-file", "ru")}, "")
+	results, _ := inlineAnswer(t, h)
+	const want = "<b>A &amp; B &lt;Песня&gt;</b>\nГруппа &#34;&lt;b&gt;&#34; &amp; друзья\n3:25"
+	if len(results) != 1 || results[0]["parse_mode"] != "HTML" || results[0]["caption"] != want {
+		t.Fatalf("serialized cached audio = %#v", results)
+	}
+}
+
 func TestInlineQueryExplainsEmptyResults(t *testing.T) {
 	cases := []struct {
 		query string
@@ -482,6 +493,64 @@ func TestChosenInlineResultBecomesAudio(t *testing.T) {
 	}
 	if got := h.app.inline.cachedFileID(sourceCacheKey("youtube", "12", "mp3", "320")); got != "cached-file" {
 		t.Fatalf("the track was not cached for the next inline query: %q", got)
+	}
+}
+
+func TestInlineDownloadAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, duration string
+		cached         bool
+	}{
+		{"oversized", "2:00:00", false},
+		{"cached oversized", "2:00:00", true},
+		{"missing duration", "", false},
+		{"unknown duration", "unknown", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newInlineHarness(t)
+			a := h.app
+			a.cfg.MaxFileSize = 50 << 20
+			a.downloader.maxFileSize = a.cfg.MaxFileSize
+			a.errorReports = newErrorReporter(777)
+			a.disk = newDiskBudget(func() (int64, error) {
+				t.Error("admission must not reserve disk")
+				return 0, nil
+			}, 1)
+			// With no waiting room, any attempt to acquire the held slot records a rejection.
+			a.downloads = queue.NewGate(1, 0)
+			_, release, err := a.downloads.Acquire(a.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			candidate := inlineCandidate{URL: "https://youtu.be/dQw4w9WgXcQ", Title: "Песня", Artist: "Artist", Duration: tc.duration}
+			if tc.cached {
+				cacheTrack(t, h.state, "dQw4w9WgXcQ", candidate.Title)
+			}
+			a.downloadInline(a.ctx, 10, "inline-message", candidate, "ru")
+			calls := h.snapshot()
+			if len(calls) != 1 {
+				t.Fatalf("calls = %#v", calls)
+			}
+			if h.counter(t, "downloads_failed") != 0 || len(a.errorReports.queue) != 0 {
+				t.Errorf("unexpected provider failure: %s", calls[0].text)
+			}
+			if tc.cached {
+				if calls[0].method != "editMessageMedia" || !strings.Contains(calls[0].form.Get("media"), `"media":"cached-file"`) {
+					t.Fatalf("cached edit = %#v", calls[0])
+				}
+				return
+			}
+			status := locale.Text("queue_full", "ru")
+			wantRejected := int64(1)
+			if tc.duration == "2:00:00" {
+				status = locale.Text("inline_too_large", "ru", "limit", humanSize(a.fileLimit(), "ru"))
+				wantRejected = 0
+			}
+			if calls[0].text != inlineMessageText(status, candidate) || h.counter(t, "queue_rejected") != wantRejected {
+				t.Fatalf("edit = %q, want status %q; queue_rejected = %d", calls[0].text, status, h.counter(t, "queue_rejected"))
+			}
+		})
 	}
 }
 
