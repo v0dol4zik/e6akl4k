@@ -224,8 +224,6 @@ func (a *app) presentPastedTracklist(message *tgbotapi.Message, tracks []exportT
 		locale.Text("pasted_tracklist", lang),
 		locale.Text("choose_range", lang),
 	}, "\n")
-	rows := rangeRows(key, len(tracks), a.cfg.MaxPlaylistTracks, lang)
-	rows = append(rows, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("btn_cancel", lang), "cancel:"+key)))
-	markup := tgbotapi.NewInlineKeyboardMarkup(rows...)
-	a.sendText(chatID, text, "HTML", &markup)
+	markup := rangePageKeyboard(key, len(tracks), a.cfg.MaxPlaylistTracks, 1, lang, false)
+	a.sendText(chatID, text, "HTML", markup)
 }

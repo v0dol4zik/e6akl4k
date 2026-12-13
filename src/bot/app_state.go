@@ -229,9 +229,16 @@ func (a *app) setURLRange(key string, userID, chatID int64, start, end int) (pen
 		}
 		return pendingURL{}, false
 	}
+	if request.RangeStart != 0 {
+		return pendingURL{}, false
+	}
 	request.RangeStart, request.RangeEnd = start, end
 	a.urls[key] = request
 	return request, true
+}
+
+func (p pendingURL) exceedsPlaylistLimit(limit int) bool {
+	return p.Preview.IsPlaylist && len(p.Batch) == 0 && selectedTrackCount(p) > limit
 }
 
 func (a *app) setURLDelivery(key string, userID, chatID int64, delivery string) (pendingURL, bool) {
@@ -242,6 +249,9 @@ func (a *app) setURLDelivery(key string, userID, chatID int64, delivery string) 
 		if ok && time.Now().After(request.ExpiresAt) {
 			delete(a.urls, key)
 		}
+		return pendingURL{}, false
+	}
+	if request.exceedsPlaylistLimit(a.cfg.MaxPlaylistTracks) {
 		return pendingURL{}, false
 	}
 	request.Delivery = delivery
