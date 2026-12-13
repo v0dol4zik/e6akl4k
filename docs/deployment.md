@@ -116,8 +116,15 @@ recovery succeeds. On a first deployment there may be no image to restore.
 
 ### Rolling back
 
-Run one deployment or rollback at a time. To restore the saved previous image,
-run as the normal deployment user with `sudo` access:
+`deploy.sh` and `rollback.sh` share a non-blocking `flock` (from `util-linux`)
+on the project directory. A concurrent invocation in the same checkout exits
+with status `75` before reading release state or calling Docker. Retry after
+the first operation finishes, including any automatic recovery. No lock file
+needs to be removed after a failure. This does not coordinate separate checkouts
+or direct `docker compose` commands.
+
+To restore the saved previous image, run as the normal deployment user with
+`sudo` access:
 
 ```bash
 ./rollback.sh
