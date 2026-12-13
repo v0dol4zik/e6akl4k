@@ -125,6 +125,18 @@ check times out, the script tries the previous image. It reports recovery only
 when that container is healthy. The deployment still exits nonzero, even if
 recovery succeeds. On a first deployment there may be no image to restore.
 
+### SQLite schema upgrades
+
+Keep a verified pre-upgrade backup before starting a new image. The bot reads
+`PRAGMA user_version` at startup. Version 0 covers new and pre-versioning
+installations, including partially applied legacy column additions. Step 1
+imports that schema; step 2 indexes the expiry time of observed Telegram names.
+Pending steps, version changes and legacy cache repair markers commit in one
+transaction. A failed upgrade rolls back; fix the reported cause before retrying.
+The bot rejects unsupported schema versions. Do not edit `user_version` by hand.
+Image rollback does not roll back SQLite: check schema compatibility before
+starting an older image and test any required restore on a separate copy.
+
 ### Rolling back
 
 `deploy.sh` and `rollback.sh` share a non-blocking `flock` (from `util-linux`)
