@@ -1171,7 +1171,7 @@ func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string
 		if yandexMusicHost(events.source) {
 			log.Printf("yt-dlp: ошибка загрузки Яндекс Музыки (%T)", err)
 		} else {
-			log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+			log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 		}
 	}
 	return []byte(stdout.String()), message, err
@@ -1331,7 +1331,7 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 	}
 	message, err := vkMusicProcessError(args, stderr.String(), err)
 	if err != nil && logFailure {
-		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, firstLine(message))
+		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 	}
 	if stdout.limit != 0 && stdout.buf.Len() > maxMetadata {
 		return nil, message, firstError(err, errors.New("yt-dlp metadata exceeds 8 MiB"))
@@ -1572,7 +1572,7 @@ func humanizeError(message string) string {
 		return "Не установлен ffmpeg: без него не получится сконвертировать аудио."
 	}
 	if line := bestErrorLine(message); line != "" {
-		return shortenRunes(line, 300)
+		return shortenRunes(redactTraceText(line), 300)
 	}
 	return "Неизвестная ошибка yt-dlp."
 }

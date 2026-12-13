@@ -57,6 +57,7 @@ func loadEnv(path string) error {
 }
 
 func main() {
+	log.SetOutput(diagnosticWriter{os.Stderr})
 	log.SetFlags(log.Ldate | log.Ltime | log.Lmicroseconds)
 	if err := loadEnv(".env"); err != nil {
 		log.Fatalf("Не удалось прочитать .env: %v", err)
@@ -65,7 +66,7 @@ func main() {
 		handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 		slog.SetDefault(slog.New(handler))
 		log.SetFlags(0)
-		log.SetOutput(slogWriter{})
+		log.SetOutput(diagnosticWriter{slogWriter{}})
 	}
 	cfg, err := settings.Load()
 	if err != nil {

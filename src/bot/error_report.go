@@ -463,7 +463,7 @@ func formatErrorReport(entry errorReportEntry, username, lang string) string {
 		lines = append(lines, locale.Text("error_report_url", lang, "url", html.EscapeString(safeTraceURL(report.URL))))
 	}
 	if report.Query != "" {
-		lines = append(lines, locale.Text("error_report_query", lang, "query", html.EscapeString(shortenRunes(report.Query, 200))))
+		lines = append(lines, locale.Text("error_report_query", lang, "query", html.EscapeString(shortenRunes(redactTraceText(report.Query), 200))))
 	}
 	if report.Format != "" {
 		lines = append(lines, locale.Text("error_report_format", lang, "format", html.EscapeString(report.Format)))
