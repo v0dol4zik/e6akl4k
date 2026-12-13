@@ -323,6 +323,16 @@ func (s *store) notificationsOff(ctx context.Context, userID int64) bool {
 	return off != 0
 }
 
+// broadcastAllowed requires an existing recipient and a successful read.
+func (s *store) broadcastAllowed(ctx context.Context, userID int64) (bool, error) {
+	var off int
+	err := s.db.QueryRowContext(ctx, `SELECT notifications_off FROM users WHERE user_id=?`, userID).Scan(&off)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && off == 0, err
+}
+
 func (s *store) setNotificationsOff(ctx context.Context, userID int64, off bool) error {
 	value := 0
 	if off {
