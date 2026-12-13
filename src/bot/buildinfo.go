@@ -65,12 +65,12 @@ var ytdlpVersionCache struct {
 
 // ytdlpVersion asks the yt-dlp binary for its version once and may block for a few seconds on
 // the first call; an unreadable version is "".
-func (d *downloader) ytdlpVersion() string {
+func (d *downloader) ytdlpVersion(parent context.Context) string {
 	if d == nil || d.bin == "" {
 		return ""
 	}
 	ytdlpVersionCache.once.Do(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 		defer cancel()
 		version := ""
 		if output, err := exec.CommandContext(ctx, d.bin, "--version").Output(); err == nil {

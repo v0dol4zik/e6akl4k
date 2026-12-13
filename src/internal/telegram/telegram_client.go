@@ -96,12 +96,30 @@ type requestClient struct {
 	base tgbotapi.HTTPClient
 }
 
+// ClientWithContext scopes SDK calls that do not accept a context, including getMe.
+func ClientWithContext(ctx context.Context, base tgbotapi.HTTPClient) tgbotapi.HTTPClient {
+	return requestClient{ctx: ctx, base: base}
+}
+
 func (c requestClient) Do(req *http.Request) (*http.Response, error) {
-	if req.Body != nil {
+	// The SDK creates background requests. Reject expired calls before handing
+	// ownership to the transport, even if the context timer hasn't run yet.
+	err := c.ctx.Err()
+	if deadline, ok := c.ctx.Deadline(); err == nil && ok && !time.Now().Before(deadline) {
+		err = context.DeadlineExceeded
+	}
+	if err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	multipart := strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/form-data")
+	if multipart && req.Body != nil {
 		defer req.Body.Close()
 	} // unblock the multipart pipe on early exit
 	resp, err := c.base.Do(req.WithContext(c.ctx))
-	if err != nil || !strings.HasPrefix(req.Header.Get("Content-Type"), "multipart/form-data") {
+	if err != nil || !multipart {
 		return resp, err
 	}
 	return checkUploadResponse(resp)
@@ -147,7 +165,7 @@ func checkUploadResponse(resp *http.Response) (*http.Response, error) {
 func botWithContext(ctx context.Context, bot *tgbotapi.BotAPI) (*tgbotapi.BotAPI, <-chan struct{}) {
 	client, _ := bot.Client.(RetryClient)
 	copy := *bot
-	copy.Client = requestClient{ctx: ctx, base: bot.Client}
+	copy.Client = ClientWithContext(ctx, bot.Client)
 	return &copy, client.Shutdown
 }
 

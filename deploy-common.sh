@@ -9,7 +9,10 @@ if (( EUID != 0 )); then
 fi
 
 compose_image() {
-  $SUDO env MUSICBOT_IMAGE="$1" docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "${@:2}"
+  # Preserve an exported override across sudo, but leave .env in control if unset.
+  local -a overrides=(MUSICBOT_IMAGE="$1")
+  if [[ -v SHUTDOWN_TIMEOUT ]]; then overrides+=(SHUTDOWN_TIMEOUT="$SHUTDOWN_TIMEOUT"); fi
+  $SUDO env "${overrides[@]}" docker compose --project-directory "$PROJECT_DIR" -f "$COMPOSE_FILE" "${@:2}"
 }
 
 read_image_state_file() {
@@ -88,7 +91,7 @@ active_image() {
 }
 
 start_image() {
-  local image="$1" expected="sha256:${1#musicbot:retained-}" container status attempt
+  local image="$1" expected="sha256:${1#musicbot:retained-}" container status elapsed
   if [[ "$($SUDO docker image inspect --format '{{.Id}}' -- "$image")" != "$expected" ]]; then
     echo "Локальный образ $image недоступен или изменён." >&2
     return 1
@@ -99,11 +102,16 @@ start_image() {
   fi
   container="$(compose_image "$image" ps --all -q music_bot)" || return
   [[ -n "$container" ]] || { echo "Контейнер не создан: $image." >&2; return 1; }
-  for (( attempt = 0; attempt < 30; attempt++ )); do
+  # Dockerfile start period + a probe already in flight, next interval,
+  # next probe and inspection slack. Never sleep after the last inspection.
+  local deadline=$((240 + 3 + 30 + 3 + 4))
+  for (( elapsed = 0; elapsed <= deadline; elapsed += 2 )); do
     status="$(inspect_music_bot "$container")" || return
     case "$status" in
       "true healthy $expected") return 0 ;;
-      "true starting $expected") sleep 2 || return ;;
+      "true starting $expected")
+        if (( elapsed == deadline )); then break; fi
+        sleep 2 || return ;;
       'false '*) echo "Контейнер остановился: $image." >&2; return 1 ;;
       "true unhealthy $expected") echo "Healthcheck завершился ошибкой: $image." >&2; return 1 ;;
       *) echo "Нет healthcheck или запущен другой образ: $image ($status)." >&2; return 1 ;;

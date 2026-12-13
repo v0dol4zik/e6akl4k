@@ -38,7 +38,7 @@ func (a *app) health(ctx context.Context) (healthReport, bool) {
 	ok := true
 	if a.pollStatus != nil {
 		report.TelegramPolling = "ok"
-		if !a.pollStatus.healthy(time.Now()) {
+		if (a.ctx != nil && a.ctx.Err() != nil) || !a.pollStatus.healthy(time.Now()) {
 			report.TelegramPolling = "unavailable"
 			ok = false
 		}
@@ -233,14 +233,14 @@ func computeMetricsSnapshot(ctx context.Context, state *store, since time.Time) 
 }
 
 func (a *app) startDiskMonitor(ctx context.Context) {
-	if len(a.administratorIDs(ctx)) == 0 {
+	if len(a.administratorIDs(ctx)) == 0 || ctx.Err() != nil {
 		return
 	}
 	go func() {
 		ticker := time.NewTicker(a.cfg.DiskCheckInterval)
 		defer ticker.Stop()
 		warned := false
-		for {
+		for ctx.Err() == nil {
 			var stat syscall.Statfs_t
 			err := syscall.Statfs(filepath.Clean(a.downloader.downloadDir), &stat)
 			free := int64(stat.Bavail * uint64(stat.Bsize))
@@ -248,7 +248,7 @@ func (a *app) startDiskMonitor(ctx context.Context) {
 			if low && !warned {
 				for _, adminID := range a.administratorIDs(ctx) {
 					lang := a.langOrDefault(adminID)
-					a.sendText(adminID, locale.Text("admin_disk_warning", lang, "free", humanSize(free, lang)), "", nil)
+					a.sendTextContext(ctx, adminID, locale.Text("admin_disk_warning", lang, "free", humanSize(free, lang)), "", nil)
 				}
 			}
 			warned = low

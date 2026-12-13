@@ -7,7 +7,7 @@ fixture="$(mktemp -d)"
 trap 'find "$fixture" -name .deploy -type d -exec chmod 0700 {} \;; rm -rf -- "$fixture"' EXIT
 mkdir "$fixture/bin"
 export PATH="$fixture/bin:$PATH" LC_ALL=C GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-unset MUSICBOT_IMAGE
+unset MUSICBOT_IMAGE SHUTDOWN_TIMEOUT
 printf -v old 'sha256:%064x' 1
 printf -v new 'sha256:%064x' 2
 printf -v stale 'sha256:%064x' 3
@@ -17,6 +17,7 @@ export old new
 cat > "$fixture/bin/sudo" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+unset SHUTDOWN_TIMEOUT
 state="$SIM/project/.deploy"
 if [[ -d "$state" ]]; then chmod 0700 "$state"; fi
 trap 'if [[ -d "$state" ]]; then chmod 000 "$state"; fi' EXIT
@@ -36,6 +37,13 @@ if [[ "$1" == inspect ]]; then
   [[ "${!#}" == fixture-container ]]
   mapfile -t live < "$SIM/live"
   running=true health=${live[2]}
+  if [[ "$health" == slow ]]; then
+    health=starting
+    if (( $(<"$SIM/elapsed") >= READY_AT )); then
+      health=healthy
+      sed -i '3s/slow/healthy/' "$SIM/live"
+    fi
+  fi
   if [[ "$health" == stopped ]]; then running=false; health=none; fi
   case "$3" in
     '{{.Config.Image}}') echo "${live[0]}" ;;
@@ -50,6 +58,7 @@ if [[ "$1" == inspect ]]; then
 fi
 [[ "$1 $2 $4" == 'compose --project-directory -f' ]]
 shift 5
+[[ ${SHUTDOWN_TIMEOUT-unset} == "${EXPECTED_TIMEOUT-unset}" ]]
 case "$1" in
   config)
     if [[ -f "$SIM/compose-environment" ]]; then
@@ -85,7 +94,12 @@ case "$1" in
   *) exit 99 ;;
 esac
 MOCK
-printf '#!/usr/bin/env bash\nexit 0\n' > "$fixture/bin/sleep"
+cat > "$fixture/bin/sleep" <<'MOCK'
+#!/usr/bin/env bash
+elapsed=$(( $(<"$SIM/elapsed") + $1 ))
+echo "$elapsed" > "$SIM/elapsed"
+(( elapsed <= 280 ))
+MOCK
 cat > "$fixture/bin/sqlite3" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
@@ -103,6 +117,7 @@ setup() {
   project="$SIM/project"
   state="$project/.deploy"
   mkdir -p "$SIM/images" "$project/cache" "$project/downloads"
+  echo 0 > "$SIM/elapsed"
   cp -- "$root"/deploy*.sh "$root/rollback.sh" "$root/docker-compose.yml" "$project/"
   printf 'BOT_TOKEN=123456:fixture-not-a-token\n' > "$project/.env"
   touch "$project/"{cookies,vk-cookies,yandex-cookies}.txt "$SIM/starts" "$SIM/builds"
@@ -144,6 +159,19 @@ expect_state() {
   fi
 }
 
+# Slow local API, then worst-case startup followed by a Docker probe.
+for READY_AT in 90 274 280; do
+  setup "slow-start-$READY_AT"
+  seed_history
+  export RELEASE=slow READY_AT SHUTDOWN_TIMEOUT=1m5s EXPECTED_TIMEOUT=1m5s
+  run deploy fixture:new
+  (( rc == 0 )) || fail 'slow healthy release rolled back'
+  expect_live "$new" healthy
+  expect_state "$new" "$old"
+  [[ $(<"$SIM/starts") == "$new" ]] || fail 'unexpected rollback'
+done
+
+unset SHUTDOWN_TIMEOUT EXPECTED_TIMEOUT
 for failure in unhealthy stopped starting fail-up; do
   setup "$failure"
   seed_history
@@ -151,11 +179,25 @@ for failure in unhealthy stopped starting fail-up; do
   run deploy fixture:new
   (( rc != 0 )) || fail 'failed deployment returned success'
   expect_live "$old" healthy
+  if [[ "$failure" == starting ]]; then
+    [[ $(<"$SIM/elapsed") == 280 ]] || fail 'wrong startup deadline'
+    grep -q 'Healthcheck не стал healthy' "$SIM/output" || fail 'missing timeout diagnostic'
+  else
+    [[ $(<"$SIM/elapsed") == 0 ]] || fail 'unexpected wait before rollback'
+  fi
   [[ $(<"$SIM/starts") == "$new"$'\n'"$old" ]] || fail 'did not restore the actual prior image'
   [[ $(sudo cat "$state/current-image" "$state/previous-image") == $'fixture:running\nfixture:old' ]] &&
     ! sudo test -e "$state/images" || fail 'failed deployment changed image state'
   [[ $(docker image inspect fixture:old) == "$old" ]] || fail 'previous image was lost'
 done
+
+setup slow-recovery
+seed_history
+export RELEASE=unhealthy RECOVERY=slow READY_AT=280
+run deploy fixture:new
+(( rc != 0 )) || fail 'failed deployment returned success'
+expect_live "$old" healthy
+[[ $(<"$SIM/elapsed") == 280 ]] || fail 'rollback lost the last probe'
 
 setup failed-recovery
 seed_history
@@ -195,6 +237,7 @@ run deploy fixture:new
 (( rc == 0 )) || fail 'deployment failed'
 expect_live "$new" healthy
 expect_state "$new" "$old"
+[[ $(<"$SIM/elapsed") == 0 ]] || fail 'healthy container was not accepted immediately'
 saved=$(sudo cat "$state/images" 2>/dev/null || true)
 export RECOVERY=unhealthy
 run deploy fixture:old

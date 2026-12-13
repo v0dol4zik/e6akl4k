@@ -19,6 +19,9 @@ const telegramLocalMetadataKey = "telegram_local_bot_id"
 
 const localTelegramAttempts = 30
 
+// Cover all 29 retry sleeps and a full final request, but not 30 slow requests.
+const localTelegramTimeout = 90 * time.Second
+
 var localTelegramRetryDelay = 2 * time.Second
 
 // connectTelegram opens the Bot API client: the cloud one by default, or the local server at
@@ -31,7 +34,7 @@ func connectTelegram(ctx context.Context, cfg config, client tgbotapi.HTTPClient
 	}
 	switched := state.metadata(ctx, telegramLocalMetadataKey)
 	if cfg.TelegramAPIURL == "" {
-		bot, err := tgbotapi.NewBotAPIWithClient(cfg.BotToken, tgbotapi.APIEndpoint, client)
+		bot, err := tgbotapi.NewBotAPIWithClient(cfg.BotToken, tgbotapi.APIEndpoint, telegram.ClientWithContext(ctx, client))
 		if err != nil {
 			if switched != "" {
 				err = fmt.Errorf("%w (облачный Bot API не пускает бота 10 минут после перехода на локальный сервер)", err)
@@ -47,7 +50,7 @@ func connectTelegram(ctx context.Context, cfg config, client tgbotapi.HTTPClient
 		return bot, nil
 	}
 	if switched != botID {
-		if err := logOutCloudTelegram(cfg.BotToken, client); err != nil {
+		if err := logOutCloudTelegram(cfg.BotToken, telegram.ClientWithContext(ctx, client)); err != nil {
 			return nil, fmt.Errorf("выйти из облачного Bot API: %w", err)
 		}
 		log.Print("Бот вышел из облачного Bot API: вернуться в облако можно не раньше чем через 10 минут")
@@ -80,10 +83,27 @@ func logOutCloudTelegram(token string, client tgbotapi.HTTPClient) error {
 // connectLocalTelegram waits for the local server, which may start after the bot; a Bot API error
 // such as a wrong token is final.
 func connectLocalTelegram(ctx context.Context, cfg config, client tgbotapi.HTTPClient) (*tgbotapi.BotAPI, error) {
+	wait, cancel := context.WithTimeout(ctx, localTelegramTimeout)
+	defer cancel()
 	endpoint := cfg.TelegramAPIURL + "/bot%s/%s"
+	deadline, _ := wait.Deadline()
 	for attempt := 1; ; attempt++ {
-		bot, err := tgbotapi.NewBotAPIWithClient(cfg.BotToken, endpoint, client)
+		if err := wait.Err(); err != nil {
+			return nil, err
+		}
+		// The retry timer may fire before the deadline callback runs.
+		if !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
+		bot, err := tgbotapi.NewBotAPIWithClient(cfg.BotToken, endpoint, telegram.ClientWithContext(wait, client))
+		if wait.Err() != nil {
+			return nil, wait.Err()
+		}
+		if !time.Now().Before(deadline) {
+			return nil, context.DeadlineExceeded
+		}
 		if err == nil {
+			bot.Client = telegram.ClientWithContext(ctx, client)
 			log.Printf("Telegram Bot API: локальный сервер %s", cfg.TelegramAPIURL)
 			return bot, nil
 		}
@@ -92,8 +112,8 @@ func connectLocalTelegram(ctx context.Context, cfg config, client tgbotapi.HTTPC
 		}
 		log.Printf("Локальный Bot API %s пока недоступен (попытка %d): %v", cfg.TelegramAPIURL, attempt, err)
 		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
+		case <-wait.Done():
+			return nil, wait.Err()
 		case <-time.After(localTelegramRetryDelay):
 		}
 	}
