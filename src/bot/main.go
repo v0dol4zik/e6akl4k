@@ -118,6 +118,7 @@ type app struct {
 	sourceFlights sourceFlightGroup
 	metrics       metricsCache
 	pollStatus    *updatePollStatus
+	receipts      sync.Map // normal update owner -> *deliveryReceipt
 	errorReports  *errorReporter
 	recognizer    musicRecognizer
 	voiceFiles    tgbotapi.HTTPClient
@@ -189,16 +190,32 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 	if a.ctx.Err() != nil {
 		return false
 	}
+	var receipt *deliveryReceipt
 	success = true
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			success = false
 			log.Printf("Паника при обработке update %d: %v\n%s", update.UpdateID, recovered, debug.Stack())
 		}
-		if a.ctx.Err() != nil {
+		if receipt != nil && receipt.failed {
 			success = false
 		}
+		if a.ctx.Err() != nil {
+			success = receipt.complete()
+		}
 	}()
+	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {
+		owner := updateOwnerKey(update)
+		receipt = &deliveryReceipt{store: a.store, id: update.UpdateID, Confirmed: make(map[int]bool)}
+		a.receipts.Store(owner, receipt)
+		defer a.receipts.Delete(owner)
+		if resumed, err := a.resumeDelivery(update, receipt); err != nil {
+			log.Printf("Восстановить доставку %d: %v", update.UpdateID, err)
+			return false
+		} else if resumed {
+			return true
+		}
+	}
 	if update.Message != nil {
 		if _, target, addressed := strings.Cut(update.Message.CommandWithAt(), "@"); addressed &&
 			(a.bot == nil || !strings.EqualFold(target, a.bot.Self.UserName)) {
@@ -572,7 +589,18 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		a.sendText(chatID, locale.Text("download_error", lang, "error", locale.Text("internal_id_error", lang)), "HTML", nil)
 		return
 	}
-	downloadCtx, cancel := context.WithCancel(a.ctx)
+	parent := a.ctx
+	if receipt := a.receiptFor(userID); receipt != nil {
+		receipt.Pending, receipt.Format, receipt.Quality = pending, format, quality
+		receipt.Pending.Recognition = nil
+		if err := receipt.save(); err != nil {
+			log.Printf("Начать доставку %d: %v", receipt.id, err)
+			receipt.failed = true
+			return
+		}
+		parent = context.WithValue(parent, receiptKey{}, receipt)
+	}
+	downloadCtx, cancel := context.WithCancel(parent)
 	operation := pending.operation
 	if operation == nil {
 		mode := "single"
@@ -699,6 +727,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}, reporter); handled {
 			switch {
 			case deliveredKey != "":
+				receiptFrom(downloadCtx).confirm(1)
 				historyKey, historyStatus = deliveredKey, "delivered"
 			case tooLarge:
 				historyStatus = "too_large"
@@ -802,6 +831,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	} else {
 		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
 	}
+	setDeliveryPositions(results, playlistStart)
 	if err != nil && (!errors.Is(err, errDiskFull) || len(results) == 0) {
 		historyError = err.Error()
 		if errors.Is(err, context.Canceled) {
@@ -984,6 +1014,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 			}
 			reporter.stage(locale.Text("download_batch", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
 			results, err := a.downloadPlaylistRange(lease.bind(pipelineCtx), pending, format, quality, lang, batchStart, batchEnd, reporter)
+			setDeliveryPositions(results, batchStart)
 			batch := playlistBatch{tracks: part, results: results, err: err, lease: lease}
 			select {
 			case batches <- batch:
@@ -1206,6 +1237,10 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 		a.sendText(chatID, locale.Text("download_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 		return
 	}
+	if receipt := a.receiptFor(userID); receipt != nil {
+		receipt.Pending = pendingURL{UserID: userID, ChatID: chatID}
+		receipt.confirm(1)
+	}
 	a.store.increment(a.ctx, "cache_hits")
 }
 
@@ -1360,6 +1395,14 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			report.Interrupted = true
 			return report, nil
 		}
+		if result.Position == 0 {
+			result.Position = i + 1
+		}
+		if receiptFrom(ctx).sent(result.Position) {
+			report.Delivered++
+			report.Failed--
+			continue
+		}
 		idx, total := strconv.Itoa(i+1), strconv.Itoa(len(results))
 		if result.diskFull {
 			continue
@@ -1405,6 +1448,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 				a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 				continue
 			}
+			receiptFrom(ctx).confirm(item.result.Position)
 			a.cacheDeliveredAudio(item.result, format, item.size, message)
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 			report.Delivered++
@@ -1455,6 +1499,11 @@ groups:
 		progress.cancel()
 		logMediaStageContext(reporterContext(reporter), "telegram_upload", "telegram", uploadStarted, batchSize, sendErr == nil, "mode", "multipart", "format", format)
 		if sendErr == nil {
+			var confirmed []int
+			for i := range min(len(delivered), len(batch)) {
+				confirmed = append(confirmed, batch[i].result.Position)
+			}
+			receiptFrom(ctx).confirm(confirmed...)
 			mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 		}
 		if sendErr != nil {
@@ -1488,6 +1537,7 @@ groups:
 					a.sendText(chatID, locale.Text("send_failed", lang, "idx", strconv.Itoa(item.index+1), "total", strconv.Itoa(len(results)), "error", html.EscapeString(err.Error())), "HTML", nil)
 					continue
 				}
+				receiptFrom(ctx).confirm(item.result.Position)
 				a.cacheDeliveredAudio(item.result, format, item.size, message)
 				mediaOperationFromContext(reporterContext(reporter)).delivered(reporterContext(reporter))
 				report.Delivered++
@@ -1552,7 +1602,15 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 	valid := make([]downloadResult, 0, len(results))
 	var tooLarge []downloadResult
 	var diskStopped bool
+	var alreadySent int
 	for i, result := range results {
+		if result.Position == 0 {
+			result.Position = i + 1
+		}
+		if receiptFrom(ctx).sent(result.Position) {
+			alreadySent++
+			continue
+		}
 		switch {
 		case result.diskFull:
 			diskStopped = true
@@ -1569,6 +1627,9 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 			}
 			valid = append(valid, result)
 		}
+	}
+	if len(valid) == 0 && alreadySent > 0 {
+		return deliveryReport{Delivered: alreadySent, Failed: len(results) - alreadySent, TooLarge: tooLarge}, nil
 	}
 	if len(valid) == 0 {
 		if len(tooLarge) == 0 && !diskStopped && part == nil {
@@ -1600,8 +1661,8 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 		valid[i] = copies[0]
 	}
 	chunks := splitResultsBySize(valid, a.fileLimit()*9/10)
-	delivered := 0
-	skipped := len(results) - len(valid)
+	delivered := alreadySent
+	skipped := len(results) - len(valid) - alreadySent
 	skippedLine := ""
 	if skipped > 0 {
 		skippedLine = locale.Text("zip_caption_skipped", lang, "skipped", strconv.Itoa(skipped))
@@ -1700,6 +1761,11 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
 		}
+		var positions []int
+		for _, track := range chunk {
+			positions = append(positions, track.Position)
+		}
+		receiptFrom(ctx).confirm(positions...)
 		delivered += len(chunk)
 		mediaOperationFromContext(ctx).delivered(ctx)
 	}

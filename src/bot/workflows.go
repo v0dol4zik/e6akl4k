@@ -847,9 +847,14 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 		}
 	}
 	var uncached []pendingURL
+	var positions []int
 	for i, rawURL := range pending.Batch {
 		if err := ctx.Err(); err != nil {
 			return report, err
+		}
+		if receiptFrom(ctx).sent(i + 1) {
+			report.Delivered++
+			continue
 		}
 		preview := mediaPreview{URL: rawURL}
 		if i < len(pending.BatchPreviews) {
@@ -863,6 +868,7 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 					return report, err
 				}
 				if delivered {
+					receiptFrom(ctx).confirm(i + 1)
 					report.Delivered++
 				} else {
 					report.Failed++
@@ -870,10 +876,14 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 				continue
 			}
 		}
+		positions = append(positions, i+1)
 		uncached = append(uncached, item)
 	}
 	results, downloadErr := a.downloadConcurrent(ctx, uncached, format, quality, func(position int) { reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position))) })
 	defer a.downloader.clearSessions(results)
+	for i := range min(len(results), len(positions)) {
+		results[i].Position = positions[i]
+	}
 	if downloadErr != nil && len(results) == 0 {
 		return report, downloadErr
 	}

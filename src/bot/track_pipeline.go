@@ -107,10 +107,19 @@ func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), 
 }
 
 func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL, format, quality, lang string, reporter *statusReporter) (deliveryReport, error) {
+	// Only inspect the immutable pre-restart snapshot in preparation workers;
+	// the ordered consumer records new confirmations concurrently.
+	skip := make([]bool, len(items))
+	for i := range items {
+		skip[i] = receiptFrom(ctx).sent(i + 1)
+	}
 	var admission trackAdmission
 	var diskErr error
 	report := deliveryReport{}
 	err := a.orderedTracks(ctx, len(items), min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers), func(ctx context.Context, i int) preparedTrack {
+		if skip[i] {
+			return preparedTrack{}
+		}
 		item := items[i]
 		if cached, ok := a.cachedResult(ctx, item, format, quality); ok {
 			return preparedTrack{results: []downloadResult{cached}}
@@ -128,6 +137,10 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 		})
 		return preparedTrack{results: results, err: err}
 	}, func(i int, track preparedTrack) error {
+		if skip[i] {
+			report.Delivered++
+			return nil
+		}
 		if track.err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
