@@ -19,22 +19,29 @@ import (
 )
 
 type healthReport struct {
-	Status          string `json:"status"`
-	Database        string `json:"database"`
-	TelegramPolling string `json:"telegram_polling,omitempty"`
-	YTDLP           string `json:"yt_dlp"`
-	YTDLPCookies    string `json:"yt_dlp_cookies"`
-	DiskFreeBytes   uint64 `json:"disk_free_bytes"`
-	ActiveDownloads int    `json:"active_downloads"`
-	QueuedDownloads int    `json:"queued_downloads"`
-	ActiveLookups   int    `json:"active_lookups"`
-	QueuedLookups   int    `json:"queued_lookups"`
-	ActiveArchives  int    `json:"active_archives"`
-	QueuedArchives  int    `json:"queued_archives"`
+	QuarantinedUpdates int64  `json:"quarantined_updates"`
+	UpdateQueue        string `json:"update_queue"`
+	Status             string `json:"status"`
+	Database           string `json:"database"`
+	TelegramPolling    string `json:"telegram_polling,omitempty"`
+	YTDLP              string `json:"yt_dlp"`
+	YTDLPCookies       string `json:"yt_dlp_cookies"`
+	DiskFreeBytes      uint64 `json:"disk_free_bytes"`
+	ActiveDownloads    int    `json:"active_downloads"`
+	QueuedDownloads    int    `json:"queued_downloads"`
+	ActiveLookups      int    `json:"active_lookups"`
+	QueuedLookups      int    `json:"queued_lookups"`
+	ActiveArchives     int    `json:"active_archives"`
+	QueuedArchives     int    `json:"queued_archives"`
 }
 
 func (a *app) health(ctx context.Context) (healthReport, bool) {
-	report := healthReport{Status: "ok", Database: "ok", YTDLP: "ok", YTDLPCookies: "ok"}
+	return a.checkHealth(ctx, false)
+}
+
+// An isolated update requires operator attention, not a container rollback.
+func (a *app) checkHealth(ctx context.Context, readiness bool) (healthReport, bool) {
+	report := healthReport{UpdateQueue: "ok", Status: "ok", Database: "ok", YTDLP: "ok", YTDLPCookies: "ok"}
 	ok := true
 	if a.pollStatus != nil {
 		report.TelegramPolling = "ok"
@@ -46,6 +53,19 @@ func (a *app) health(ctx context.Context) (healthReport, bool) {
 	if a.store == nil || !a.store.queueWritable(ctx) || (a.pollStatus != nil && (a.pollStatus.persistFailed.Load() || a.pollStatus.finishing.Load() != 0)) {
 		report.Database = "error"
 		ok = false
+	}
+	if a.store != nil {
+		count, err := a.store.quarantinedUpdates(ctx)
+		report.QuarantinedUpdates = count
+		if err != nil || a.store.normalReadFailed.Load() || a.store.priorityReadFailed.Load() {
+			report.UpdateQueue = "error"
+			ok = false
+		} else if count > 0 {
+			report.UpdateQueue = "quarantined"
+			if !readiness {
+				ok = false
+			}
+		}
 	}
 	if info, err := os.Stat(a.downloader.bin); err != nil || !info.Mode().IsRegular() {
 		report.YTDLP = "error"
@@ -94,22 +114,30 @@ func startHTTPServer(ctx context.Context, a *app, addr string) *http.Server {
 
 func observabilityHandler(a *app) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+	check := func(w http.ResponseWriter, r *http.Request) {
 		checkCtx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		report, ok := a.health(checkCtx)
+		report, ok := a.checkHealth(checkCtx, r.URL.Path == "/readyz")
 		w.Header().Set("Content-Type", "application/json")
 		if !ok {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 		_ = json.NewEncoder(w).Encode(report)
-	})
+	}
+	mux.HandleFunc("GET /healthz", check)
+	mux.HandleFunc("GET /readyz", check)
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
 		snapshot, err := a.metrics.get(r.Context(), a.store)
 		if err != nil {
 			http.Error(w, "metrics unavailable", http.StatusServiceUnavailable)
 			return
 		}
+		quarantined, err := a.store.quarantinedUpdates(r.Context())
+		if err != nil {
+			http.Error(w, "metrics unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = fmt.Fprintf(w, "# TYPE musicbot_updates_quarantined gauge\nmusicbot_updates_quarantined %d\n", quarantined)
 		da, dw, _ := a.downloads.Snapshot()
 		la, lw, _ := a.lookups.Snapshot()
 		aa, aw, _ := a.archives.Snapshot()

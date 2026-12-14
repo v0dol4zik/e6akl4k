@@ -293,3 +293,36 @@ go build -o musicbot ./src/bot
 ```
 
 The bot reads `.env` from the working directory; process environment variables take precedence. By default, `cookies.txt` is loaded from the same directory. Set a different path with `YTDLP_COOKIES_FILE`.
+
+### Isolated Telegram updates
+
+An unreadable saved update (including malformed JSON or a mismatched update ID)
+changes from `pending` to `quarantined`. Other updates continue in order within
+their lanes. No raw payload is logged. The original data and any receipt remain
+in SQLite until reviewed; neither startup nor dropping pending updates purges
+them. Treat them like a private backup. A database read/write failure is retried,
+not classified as a broken message.
+
+`/healthz` returns HTTP 503 with `update_queue: quarantined` and
+`quarantined_updates`; alert on `musicbot_updates_quarantined > 0` as well.
+Docker probes `/readyz`: isolation alone does not require replacing a working
+container. An actual queue access fault degrades both endpoints.
+
+To recover one row, stop the bot, make and verify a SQLite backup and inspect
+only the affected IDs in the configured database:
+
+```sql
+SELECT update_id, updated_at FROM telegram_updates WHERE status='quarantined';
+```
+
+After installing a compatible decoder or restoring the **original** payload
+from a trusted copy (never substitute another command), check that the update
+was not already acted on. In a maintenance window requeue just that ID, e.g.:
+
+```sql
+UPDATE telegram_updates SET status='pending', dispatched=0, updated_at=unixepoch()
+WHERE update_id=12345 AND status='quarantined';
+```
+
+Restart with `DROP_PENDING_UPDATES=false`. The bot reclassifies the lane; an
+unreadable row is isolated again. Do not clear the whole queue or its receipts.

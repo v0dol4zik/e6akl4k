@@ -95,6 +95,6 @@ USER 10001:10001
 # Allow 15s local setup + 30s cloud logout + 90s local getMe + 30s webhook
 # deletion + 75s first poll. A successful check ends the start period early.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=240s --retries=3 \
-    CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/healthz"]
+    CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/readyz"]
 
 CMD ["musicbot"]

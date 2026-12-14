@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"musicbot/src/internal/locale"
@@ -68,7 +69,8 @@ type statsSnapshot struct {
 }
 
 type store struct {
-	db *sql.DB
+	normalReadFailed, priorityReadFailed atomic.Bool
+	db                                   *sql.DB
 }
 
 type adminRecord struct {
@@ -793,23 +795,56 @@ VALUES(?,?,'pending',?,unixepoch(),unixepoch())`, update.UpdateID, payload, prio
 
 // Each lane has exactly one feeder. Mark its next update before handing it to a
 // worker; interrupted or failed deliveries are restored at process startup.
-func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (tgbotapi.Update, bool, error) {
-	var payload []byte
-	var updateID int
-	err := s.db.QueryRowContext(ctx, `SELECT update_id,payload FROM telegram_updates
-WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 1`, priority).Scan(&updateID, &payload)
-	if errors.Is(err, sql.ErrNoRows) {
-		return tgbotapi.Update{}, false, nil
+func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (next tgbotapi.Update, found bool, err error) {
+	failed := &s.normalReadFailed
+	if priority {
+		failed = &s.priorityReadFailed
 	}
-	if err != nil {
-		return tgbotapi.Update{}, false, err
+	defer func() {
+		if ctx.Err() == nil {
+			failed.Store(err != nil)
+		}
+	}()
+	for {
+		var payload []byte
+		var id int
+		err := s.db.QueryRowContext(ctx, `SELECT update_id,payload FROM telegram_updates
+WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 1`, priority).Scan(&id, &payload)
+		if errors.Is(err, sql.ErrNoRows) {
+			return next, false, nil
+		}
+		if err != nil {
+			return next, false, err
+		}
+		// Decode into a fresh value: malformed JSON can partially populate fields.
+		var u tgbotapi.Update
+		bad := json.Unmarshal(payload, &u) != nil || u.UpdateID != id || priorityUpdate(u) != priority
+		query := `UPDATE telegram_updates SET dispatched=1 WHERE update_id=? AND status='pending' AND dispatched=0`
+		if bad {
+			query = `UPDATE telegram_updates SET status='quarantined',updated_at=unixepoch() WHERE update_id=? AND status='pending' AND dispatched=0`
+		}
+		result, err := s.db.ExecContext(ctx, query, id)
+		if err != nil {
+			return next, false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return next, false, err
+		}
+		if n != 1 {
+			return next, false, errors.New("не удалось изменить состояние записи очереди")
+		}
+		if !bad {
+			return u, true, nil
+		}
+		log.Printf("Изолирован Telegram update %d: не удалось проверить сохранённые данные", id)
 	}
-	var update tgbotapi.Update
-	if err = json.Unmarshal(payload, &update); err != nil {
-		return update, false, err
-	}
-	_, err = s.db.ExecContext(ctx, `UPDATE telegram_updates SET dispatched=1 WHERE update_id=?`, updateID)
-	return update, err == nil, err
+}
+
+func (s *store) quarantinedUpdates(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM telegram_updates WHERE status='quarantined'`).Scan(&n)
+	return n, err
 }
 
 // Old binaries kept the full JSON after acknowledgement. Walk the status/ID
@@ -840,8 +875,9 @@ func (s *store) restorePersistedUpdates(ctx context.Context) error {
 	}
 	// Reclassify rows written by an older binary, which always had one lane.
 	_, err := s.db.ExecContext(ctx, `UPDATE telegram_updates SET dispatched=0,
-priority=(coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'cancel_download:*'
-OR coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'inline_cancel:*')
+priority=CASE WHEN json_valid(CAST(payload AS TEXT)) THEN
+(coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'cancel_download:*'
+OR coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'inline_cancel:*') ELSE 0 END
 WHERE status='pending'`)
 	return err
 }
