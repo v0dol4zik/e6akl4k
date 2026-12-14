@@ -45,7 +45,7 @@ type pendingNotice struct {
 
 var (
 	errNoticeSkipped = errors.New("recipient no longer eligible")
-	errNoticeConsent = errors.New("cannot verify broadcast consent")
+	errNoticeConsent = errors.New("cannot verify notice consent")
 )
 
 type noticeReport struct {
@@ -145,7 +145,7 @@ func (a *app) deliverNotice(n notice, chatID int64, markup *tgbotapi.InlineKeybo
 	return err
 }
 
-func (a *app) deliverBroadcastNotice(n notice, recipient noticeRecipient) error {
+func (a *app) deliverRecipientNotice(n notice, recipient noticeRecipient) error {
 	id := recipient.UserID
 	config := n.config(id, notifyKeyboard(id, false, true, recipient.Lang))
 	message, err := telegram.SendChecked(a.ctx, a.bot, config, func() error {
@@ -156,7 +156,7 @@ func (a *app) deliverBroadcastNotice(n notice, recipient noticeRecipient) error 
 			return a.ctx.Err()
 		}
 		if err != nil {
-			log.Printf("Ошибка проверки подписки на рассылку: %s", redactTraceText(err.Error()))
+			log.Printf("Ошибка проверки подписки на оповещения: %s", redactTraceText(err.Error()))
 			return errNoticeConsent
 		}
 		if !allowed {
@@ -165,8 +165,8 @@ func (a *app) deliverBroadcastNotice(n notice, recipient noticeRecipient) error 
 		return nil
 	})
 	// The SDK also decodes null and empty results without an error.
-	if err == nil && message.MessageID == 0 {
-		return errors.New("Telegram did not confirm a broadcast message ID")
+	if err == nil && message.MessageID <= 0 {
+		return errors.New("Telegram did not confirm a notice message ID")
 	}
 	return err
 }
@@ -352,7 +352,7 @@ func (a *app) runBroadcast(n notice, chatID int64, status *tgbotapi.Message, rec
 		if a.ctx.Err() != nil {
 			break
 		}
-		err := a.deliverBroadcastNotice(n, recipient)
+		err := a.deliverRecipientNotice(n, recipient)
 		if a.ctx.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 			break
 		}
@@ -379,8 +379,8 @@ func (a *app) runBroadcast(n notice, chatID int64, status *tgbotapi.Message, rec
 		"unprocessed", strconv.Itoa(unprocessed)))
 }
 
-// handleDirectNoticeCommand serves the admin-only /msg <tg_id>, sent at once. A user who muted
-// notices does not get it, and the admin is told so.
+// /msg uses the same eligibility and confirmation rules as /msgall. Only the
+// administrator's own broadcast preview bypasses the recipient check.
 func (a *app) handleDirectNoticeCommand(message *tgbotapi.Message, lang string) {
 	chatID := message.Chat.ID
 	target, _, ok := parseAdminTarget(message.CommandArguments())
@@ -390,19 +390,20 @@ func (a *app) handleDirectNoticeCommand(message *tgbotapi.Message, lang string) 
 		return
 	}
 	id := strconv.FormatInt(target, 10)
-	if a.store.notificationsOff(a.ctx, target) {
-		a.adminResult(message, "notice_muted_one", "id", id)
-		return
-	}
-	err := a.deliverNotice(n, target, notifyKeyboard(target, false, true, a.langOrDefault(target)))
+	err := a.deliverRecipientNotice(n, noticeRecipient{UserID: target, Lang: a.langOrDefault(target)})
 	switch {
 	case err == nil:
 		a.store.audit(a.ctx, message.From.ID, "msg", target, noticeExcerpt(n))
 		a.adminResult(message, "notice_sent_one", "id", id)
+	case errors.Is(err, errNoticeSkipped):
+		a.adminResult(message, "notice_inactive_one", "id", id)
+	case errors.Is(err, errNoticeConsent):
+		a.adminResult(message, "notice_check_failed", "id", id)
 	case noticeUnreachable(err):
 		a.adminResult(message, "notice_unreachable_one", "id", id)
 	default:
-		a.adminResult(message, "notice_failed", "error", html.EscapeString(err.Error()))
+		log.Printf("Не удалось подтвердить оповещение %d: %s", target, redactTraceText(err.Error()))
+		a.adminResult(message, "notice_unconfirmed_one", "id", id)
 	}
 }
 

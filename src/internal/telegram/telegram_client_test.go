@@ -232,6 +232,35 @@ func TestTelegramRetryWithoutPositiveInterval(t *testing.T) {
 	}
 }
 
+func TestServerErrorWithRetryAfterOnlyRetriesSafeEdits(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config tgbotapi.Chattable
+		want   int
+	}{
+		{"text", tgbotapi.NewMessage(11, "hello"), 1},
+		{"copy", tgbotapi.NewCopyMessage(11, 10, 42), 1},
+		{"audio", tgbotapi.NewAudio(11, tgbotapi.FileID("cached")), 1},
+		{"edit", tgbotapi.NewEditMessageText(11, 42, "hello"), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				bot := retryResponseBot(func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					w.WriteHeader(http.StatusInternalServerError)
+					fmt.Fprint(w, `{"ok":false,"error_code":500,"description":"temporary","parameters":{"retry_after":2}}`)
+				})
+				start := time.Now()
+				_, err := Send(bot, tc.config)
+				if err == nil || calls != tc.want || time.Since(start) != time.Duration(tc.want-1)*2*time.Second {
+					t.Fatalf("attempts=%d elapsed=%v err=%v", calls, time.Since(start), err)
+				}
+			})
+		})
+	}
+}
+
 func TestTelegramRetryAfterSupportsPointerError(t *testing.T) {
 	err := &tgbotapi.Error{Code: http.StatusTooManyRequests, ResponseParameters: tgbotapi.ResponseParameters{RetryAfter: 2}}
 	if !retryableTelegramResponse(err, false) {
