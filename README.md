@@ -43,7 +43,9 @@ BOT_TOKEN='your-bot-token' ./bootstrap.sh
 
 `bootstrap.sh` installs Docker and prepares persistent storage. YouTube may require a Netscape-format cookies file on VPS hosts; pass it during setup with `COOKIES_FILE=/path/to/cookies.txt`.
 
-To update the bot later:
+Before upgrading, check the [changelog](CHANGELOG.md) and [back up SQLite](docs/deployment.md#sqlite-schema-upgrades). After pulling, rerun `./bootstrap.sh` before `./deploy.sh` if `vk-cookies.txt` or `yandex-cookies.txt` is missing. Both files must exist, even if empty.
+
+For subsequent updates:
 
 ```bash
 git pull --ff-only origin main
@@ -79,7 +81,9 @@ BOT_TOKEN='токен-твоего-бота' ./bootstrap.sh
 
 `bootstrap.sh` установит Docker и подготовит постоянное хранилище. На VPS YouTube может потребовать cookies в формате Netscape; их можно передать при установке через `COOKIES_FILE=/путь/к/cookies.txt`.
 
-Для последующего обновления:
+Перед обновлением прочитай [список изменений](CHANGELOG.md) и [сделай резервную копию SQLite](docs/deployment.md#sqlite-schema-upgrades). Если нет `vk-cookies.txt` или `yandex-cookies.txt`, после `git pull` и до `./deploy.sh` повторно выполни `./bootstrap.sh`. Оба файла должны существовать, даже если они пустые.
+
+Для последующих обновлений:
 
 ```bash
 git pull --ff-only origin main
