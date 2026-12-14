@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -767,7 +768,32 @@ WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 
 	return update, err == nil, err
 }
 
+// Old binaries kept the full JSON after acknowledgement. Walk the status/ID
+// index once, bounding each write transaction and skipping already cleared rows.
+// A failed batch can be retried on the next startup without changing expiry.
+func (s *store) clearCompletedPayloads(ctx context.Context) error {
+	for first := int64(math.MinInt64); ; {
+		var last sql.NullInt64
+		err := s.db.QueryRowContext(ctx, `SELECT max(update_id) FROM (
+ SELECT update_id FROM telegram_updates
+ WHERE status='done' AND update_id>=? AND length(payload)>0
+ ORDER BY update_id LIMIT 500)`, first).Scan(&last)
+		if err != nil || !last.Valid {
+			return err
+		}
+		_, err = s.db.ExecContext(ctx, `UPDATE telegram_updates SET payload=x''
+WHERE status='done' AND update_id BETWEEN ? AND ? AND length(payload)>0`, first, last.Int64)
+		if err != nil || last.Int64 == math.MaxInt64 {
+			return err
+		}
+		first = last.Int64 + 1
+	}
+}
+
 func (s *store) restorePersistedUpdates(ctx context.Context) error {
+	if err := s.clearCompletedPayloads(ctx); err != nil {
+		return fmt.Errorf("очистить данные завершённых обновлений: %w", err)
+	}
 	// Reclassify rows written by an older binary, which always had one lane.
 	_, err := s.db.ExecContext(ctx, `UPDATE telegram_updates SET dispatched=0,
 priority=(coalesce(json_extract(CAST(payload AS TEXT),'$.callback_query.data'),'') GLOB 'cancel_download:*'
@@ -798,12 +824,30 @@ func (s *store) pendingUpdates(ctx context.Context) ([]tgbotapi.Update, error) {
 }
 
 func (s *store) finishUpdate(ctx context.Context, updateID int, success bool) error {
-	status := "done"
-	if !success {
-		status = "pending"
+	query := `UPDATE telegram_updates SET updated_at=unixepoch() WHERE update_id=? AND status='pending'`
+	if success {
+		// The status trigger removes the receipt in this same statement.
+		query = `UPDATE telegram_updates SET status='done',payload=x'',updated_at=unixepoch()
+WHERE update_id=? AND status='pending'`
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE telegram_updates SET status=?,updated_at=unixepoch() WHERE update_id=?`, status, updateID)
-	return err
+	result, err := s.db.ExecContext(ctx, query, updateID)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil || n == 1 {
+		return err
+	}
+	// Only a previously completed update is an idempotent no-op. Explicit
+	// discard runs before dispatch, so a missing row here is a queue error.
+	var status string
+	if err := s.db.QueryRowContext(ctx, `SELECT status FROM telegram_updates WHERE update_id=?`, updateID).Scan(&status); err != nil {
+		return err
+	}
+	if status != "done" {
+		return errors.New("не удалось подтвердить состояние обновления")
+	}
+	return nil
 }
 
 func (s *store) discardPendingUpdates(ctx context.Context) error {
