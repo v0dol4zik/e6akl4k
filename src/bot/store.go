@@ -316,6 +316,10 @@ func (s *store) lastfmUser(ctx context.Context, userID int64) string {
 
 // setLastfmUser links a last.fm profile; an empty name unlinks it.
 func (s *store) setLastfmUser(ctx context.Context, userID int64, name string) error {
+	if name == "" {
+		_, err := s.db.ExecContext(ctx, `UPDATE users SET lastfm_user='', updated_at=unixepoch() WHERE user_id=? AND lastfm_user<>''`, userID)
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO users(user_id, language, lastfm_user, updated_at) VALUES(?,?,?,unixepoch())
 ON CONFLICT(user_id) DO UPDATE SET lastfm_user=excluded.lastfm_user, updated_at=excluded.updated_at`, userID, locale.Default, name)
 	return err

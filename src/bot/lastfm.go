@@ -322,17 +322,30 @@ func lastfmListKeyboard(key string, userID int64, count int, lang string) *tgbot
 	return &markup
 }
 
+func lastfmUnlinkArgs(args string) bool {
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "off", "unlink", "выкл", "отвязать":
+		return true
+	}
+	return false
+}
+
+// Even observing an automatic language can upsert a broadcast recipient.
+func (a *app) lastfmUnlinkLanguage(user *tgbotapi.User) string {
+	if lang, ok := a.getLang(user.ID); ok {
+		return lang
+	}
+	return telegramLanguage(user.LanguageCode, "")
+}
+
 // handleLastfmCommand serves /lastfm: without arguments it opens the menu of the linked
 // profile, "off" unlinks it, and a name or profile link links a new one.
 func (a *app) handleLastfmCommand(message *tgbotapi.Message, lang string) {
 	chatID, userID := message.Chat.ID, message.From.ID
 	args := strings.TrimSpace(message.CommandArguments())
-	switch strings.ToLower(args) {
-	case "off", "unlink", "выкл", "отвязать":
-		if a.store != nil {
-			a.unlinkLastfm(chatID, userID, lang, nil)
-			return
-		}
+	if lastfmUnlinkArgs(args) {
+		a.unlinkLastfm(chatID, userID, lang, nil)
+		return
 	}
 	if !a.lastfmEnabled() {
 		a.sendText(chatID, a.lastfmDisabledText(lang), "", nil)
@@ -379,8 +392,10 @@ func (a *app) handleLastfmCommand(message *tgbotapi.Message, lang string) {
 
 func (a *app) unlinkLastfm(chatID, userID int64, lang string, callback *tgbotapi.CallbackQuery) {
 	text := locale.Text("lastfm_unlinked", lang)
-	if err := a.store.setLastfmUser(a.ctx, userID, ""); err != nil {
-		text = locale.Text("lastfm_error", lang, "error", html.EscapeString(err.Error()))
+	if a.store == nil {
+		text = a.lastfmDisabledText(lang)
+	} else if err := a.store.setLastfmUser(a.ctx, userID, ""); err != nil {
+		text = locale.Text("lastfm_unlink_failed", lang)
 	} else if !a.lastfmEnabled() {
 		text = locale.Text("lastfm_unlinked_off", lang)
 	}
@@ -399,11 +414,15 @@ func (a *app) handleLastfmCallback(callback *tgbotapi.CallbackQuery) {
 	if !ok || owner != strconv.FormatInt(userID, 10) {
 		return
 	}
-	lang := a.langOrDefault(userID)
-	if action == "unlink" && a.store != nil {
-		a.unlinkLastfm(chatID, userID, lang, callback)
+	if action == "unlink" {
+		a.unlinkLastfm(chatID, userID, a.lastfmUnlinkLanguage(callback.From), callback)
 		return
 	}
+	list, ok := lastfmListFor(action)
+	if action != "menu" && !ok {
+		return
+	}
+	lang := a.observeLanguage(callback.From, true, true)
 	if !a.lastfmEnabled() {
 		a.safeEdit(callback, a.lastfmDisabledText(lang), "", nil)
 		return
@@ -417,8 +436,7 @@ func (a *app) handleLastfmCallback(callback *tgbotapi.CallbackQuery) {
 		a.safeEdit(callback, lastfmMenuText(name, lang), "HTML", lastfmMenuKeyboard(userID, lang))
 		return
 	}
-	list, ok := lastfmListFor(action)
-	if !ok || !a.allowUserRequest(chatID, userID, lang) {
+	if !a.allowUserRequest(chatID, userID, lang) {
 		return
 	}
 	status := a.safeEdit(callback, locale.Text("lastfm_loading", lang), "HTML", nil)

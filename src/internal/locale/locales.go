@@ -286,6 +286,7 @@ var texts = map[string]map[string]string{
 	"lastfm_disabled":        {"ru": "интеграция с last.fm не настроена на этом боте.", "en": "last.fm integration isn't configured on this bot."},
 	"lastfm_unlink_hint":     {"ru": "если ты уже привязал профиль, отвязать его можно командой /lastfm off", "en": "if you previously linked a profile, use /lastfm off to unlink it."},
 	"lastfm_unlinked_off":    {"ru": "профиль last.fm отвязан.", "en": "last.fm profile unlinked."},
+	"lastfm_unlink_failed":   {"ru": "не получилось отвязать профиль last.fm. попробуй позже.", "en": "couldn't unlink the last.fm profile. try again later."},
 	"lastfm_bad_name":        {"ru": "это не похоже на ник last.fm. пример: <code>/lastfm rj</code> или <code>/lastfm last.fm/user/rj</code>", "en": "that doesn't look like a last.fm username. example: <code>/lastfm rj</code> or <code>/lastfm last.fm/user/rj</code>"},
 	"lastfm_checking":        {"ru": "проверяю профиль last.fm…", "en": "checking the last.fm profile…"},
 	"lastfm_linked":          {"ru": "профиль last.fm <b>{user}</b> привязан.", "en": "last.fm profile <b>{user}</b> linked."},
