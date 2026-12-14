@@ -21,6 +21,7 @@ type deliveryReceipt struct {
 	store           *store
 	id              int
 	failed          bool
+	noticeDelivered bool // dispatch goroutine only; never serialized as media
 }
 
 type receiptKey struct{}

@@ -867,12 +867,38 @@ func (s *store) pendingUpdates(ctx context.Context) ([]tgbotapi.Update, error) {
 	return updates, rows.Err()
 }
 
+const completeUpdateSQL = `UPDATE telegram_updates SET status='done',payload=x'',updated_at=unixepoch()
+WHERE update_id=? AND status='pending'`
+
+// A confirmed personal message is the terminal side effect of this update.
+// Commit it before the admin reply; the dispatcher's later ack is idempotent.
+func (s *store) finishDirectNotice(ctx context.Context, updateID int, actor, target int64, details string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, completeUpdateSQL, updateID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		if err != nil {
+			return err
+		}
+		return sql.ErrNoRows
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO admin_audit(actor_id,action,target_id,details,created_at) VALUES(?,'msg',?,?,unixepoch())`, actor, target, details); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *store) finishUpdate(ctx context.Context, updateID int, success bool) error {
 	query := `UPDATE telegram_updates SET updated_at=unixepoch() WHERE update_id=? AND status='pending'`
 	if success {
 		// The status trigger removes the receipt in this same statement.
-		query = `UPDATE telegram_updates SET status='done',payload=x'',updated_at=unixepoch()
-WHERE update_id=? AND status='pending'`
+		query = completeUpdateSQL
 	}
 	result, err := s.db.ExecContext(ctx, query, updateID)
 	if err != nil {

@@ -202,7 +202,7 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 			success = false
 		}
 		if a.ctx.Err() != nil {
-			success = receipt.complete()
+			success = receipt.complete() || (receipt != nil && receipt.noticeDelivered)
 		}
 	}()
 	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {

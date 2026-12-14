@@ -393,7 +393,7 @@ func (a *app) handleDirectNoticeCommand(message *tgbotapi.Message, lang string) 
 	err := a.deliverRecipientNotice(n, noticeRecipient{UserID: target, Lang: a.langOrDefault(target)})
 	switch {
 	case err == nil:
-		a.store.audit(a.ctx, message.From.ID, "msg", target, noticeExcerpt(n))
+		a.confirmDirectNotice(message.From.ID, target, noticeExcerpt(n))
 		a.adminResult(message, "notice_sent_one", "id", id)
 	case errors.Is(err, errNoticeSkipped):
 		a.adminResult(message, "notice_inactive_one", "id", id)
@@ -461,4 +461,23 @@ func (a *app) endBroadcast() {
 	a.mu.Lock()
 	a.broadcasting = false
 	a.mu.Unlock()
+}
+
+// Like media confirmations, persist even when shutdown races a positive reply.
+func (a *app) confirmDirectNotice(actor, target int64, details string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	r := a.receiptFor(actor)
+	if r == nil {
+		a.store.audit(ctx, actor, "msg", target, details)
+		return
+	}
+	r.noticeDelivered = true
+	if err := a.store.finishDirectNotice(ctx, r.id, actor, target, details); err != nil {
+		log.Printf("Сохранить подтверждение и аудит /msg для update %d: %v", r.id, err)
+		// Don't resend a delivered message just because the audit write failed.
+		if err := a.store.finishUpdate(ctx, r.id, true); err != nil {
+			log.Printf("Завершить /msg для update %d: %v", r.id, err)
+		}
+	}
 }
