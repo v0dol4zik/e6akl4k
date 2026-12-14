@@ -10,6 +10,7 @@ ARG BUILD_DATE
 RUN bash build-bot.sh /out/musicbot
 
 FROM debian:bookworm-slim
+LABEL io.github.e6akl4k.delivery-receipts="1"
 
 ARG TARGETARCH
 ARG YTDLP_VERSION=2026.11.23

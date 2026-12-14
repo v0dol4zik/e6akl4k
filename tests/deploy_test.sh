@@ -49,12 +49,30 @@ case "$1 $2" in
   'compose version') exit 0 ;;
   'image inspect')
     if [[ ${4:-} == '{{json .Config}}' ]]; then
-      echo '{"WorkingDir":"/app","Env":["XDG_DATA_HOME=/app/cache"]}'
+      if [[ ${RECEIPT_AWARE:-} == "$(image_id "${!#}")" ]]; then
+        echo '{"Labels":{"io.github.e6akl4k.delivery-receipts":"1"},"WorkingDir":"/app","Env":["XDG_DATA_HOME=/app/cache"]}'
+      else
+        echo '{"WorkingDir":"/app","Env":["XDG_DATA_HOME=/app/cache"]}'
+      fi
       exit
     fi
     image_id "${!#}"; exit ;;
   'image tag') image_id "$3" > "$SIM/images/$4"; exit ;;
 esac
+if [[ "$1" == stop || "$1" == start ]]; then
+  [[ "$2" == -- && "$3" == fixture-container ]]
+  echo "$1" >> "$SIM/lifecycle"
+  if [[ "$1" == stop ]]; then
+    cp "$SIM/live" "$SIM/before-stop"
+    sed -i '3s/.*/stopped/' "$SIM/live"
+    if [[ ${FAULT:-} == late-receipt ]]; then
+      "$REAL_SQLITE" "$SIM/project/cache/musicbot.db" 'INSERT INTO delivery_receipts VALUES(9);'
+    fi
+  else
+    cp "$SIM/before-stop" "$SIM/live"
+  fi
+  exit
+fi
 if [[ "$1" == inspect ]]; then
   [[ "${!#}" == fixture-container ]]
   mapfile -t live < "$SIM/live"
@@ -184,7 +202,7 @@ chmod +x "$fixture/bin/"*
 
 setup() {
   export SIM="$fixture/$1" RELEASE=healthy RECOVERY=healthy BUILD_FAIL=no
-  unset FAULT
+  unset FAULT RECEIPT_AWARE
   project="$SIM/project"
   db="$project/cache/musicbot.db"
   state="$project/.deploy"
@@ -381,6 +399,67 @@ run rollback
 (( rc == 0 )) || fail 'manual rollback failed'
 expect_live "$old" healthy
 expect_state "$old" "$new"
+
+# Retained images without explicit receipt support must not replay a pending delivery.
+seed_receipts() {
+  "$REAL_SQLITE" "$db" "CREATE TABLE telegram_updates(update_id INTEGER PRIMARY KEY,status TEXT);
+    CREATE TABLE delivery_receipts(update_id INTEGER PRIMARY KEY);
+    INSERT INTO telegram_updates VALUES(9,'pending');"
+}
+setup pending-receipt
+seed_history
+seed_receipts
+"$REAL_SQLITE" "$db" 'INSERT INTO delivery_receipts VALUES(9);'
+printf '%s\n' fixture:new "$new" healthy > "$SIM/live"
+run rollback
+(( rc != 0 )) && grep -q 'квитанциями' "$SIM/output" && [[ ! -s $SIM/starts && ! -e $SIM/lifecycle ]] || fail 'manual rollback ignored pending receipt'
+expect_live "$new" healthy
+run deploy fixture:old
+(( rc != 0 )) && [[ ! -s $SIM/starts && ! -e $SIM/lifecycle ]] || fail 'prebuilt downgrade ignored pending receipt'
+export RECEIPT_AWARE="$old"
+run rollback
+(( rc == 0 )) && [[ ! -e $SIM/lifecycle ]] || fail 'compatible rollback blocked'
+expect_live "$old" healthy
+[[ $("$REAL_SQLITE" "$db" 'SELECT count(*) FROM delivery_receipts') == 1 ]] || fail 'receipt lost'
+
+setup late-receipt
+seed_history
+seed_receipts
+printf '%s\n' fixture:new "$new" healthy > "$SIM/live"
+export FAULT=late-receipt
+run rollback
+(( rc != 0 )) && [[ ! -s $SIM/starts && $(<"$SIM/lifecycle") == $'stop\nstart' ]] || fail 'late receipt allowed unsafe switch'
+expect_live "$new" healthy
+! sudo test -e "$state/images" || fail 'late receipt changed image state'
+
+setup auto-receipt
+seed_history
+seed_receipts
+"$REAL_SQLITE" "$db" 'INSERT INTO delivery_receipts VALUES(9);'
+export RELEASE=unhealthy RECEIPT_AWARE="$new"
+run deploy fixture:new
+(( rc != 0 )) && grep -q 'квитанциями' "$SIM/output" && [[ $(<"$SIM/starts") == "$new" ]] || fail 'automatic rollback ignored pending receipt'
+
+setup custom-receipt
+seed_history
+mv "$db" "$project/downloads/musicbot.db"
+db="$project/downloads/musicbot.db"
+export FAULT=existing-env
+printf '%s\n' '{"DATABASE_PATH":"downloads/musicbot.db"}' > "$SIM/compose-environment"
+seed_receipts
+"$REAL_SQLITE" "$db" "UPDATE telegram_updates SET status='quarantined'; INSERT INTO delivery_receipts VALUES(9);"
+run rollback
+(( rc != 0 )) && grep -q 'квитанциями' "$SIM/output" && [[ ! -s $SIM/starts && ! -e $SIM/lifecycle ]] || fail 'ignored quarantined receipt on custom path'
+"$REAL_SQLITE" "$db" 'DELETE FROM delivery_receipts;'
+run rollback
+(( rc == 0 )) || fail 'empty receipt table blocked rollback'
+
+setup broken-receipt
+seed_history
+seed_receipts
+"$REAL_SQLITE" "$db" 'DROP TABLE telegram_updates;'
+run rollback
+(( rc != 0 )) && [[ ! -s $SIM/starts && ! -e $SIM/lifecycle ]] || fail 'receipt query error was treated as zero'
 
 setup invalid-state
 mkdir "$state"

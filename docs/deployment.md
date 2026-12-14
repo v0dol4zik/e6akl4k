@@ -170,6 +170,36 @@ or `docker system prune -a`; those commands can remove an inactive rollback
 image. Image rollback does not revert configuration or restore a database
 backup.
 
+### Rolling back across the delivery receipt boundary
+
+A pre-receipt bot (e.g. `cd31e42`) can resend a track already delivered by a
+newer bot. A database backup does not undo a delivery on Telegram. **Use the
+current deployment scripts even when targeting an old image.** A direct
+`docker compose up` or old copy of the scripts bypasses these checks.
+
+`deploy.sh` and `rollback.sh` check the target image for the Docker label
+`io.github.e6akl4k.delivery-receipts=1`, including during automatic recovery.
+Treat an unlabelled image as incompatible even if it happens to support receipts.
+For such an image the scripts check SQLite read-only before switching. If the
+service is running, they stop it and check again to catch a receipt written
+during shutdown. On a failed second check they attempt to restart the intact
+container. The check assumes a single writer instance managed by these scripts.
+
+Before a downgrade, use the actual `DATABASE_PATH` (including any override).
+On databases with a `delivery_receipts` table the following must return zero:
+
+```sql
+SELECT count(*) FROM delivery_receipts r JOIN telegram_updates u USING(update_id)
+WHERE u.status != 'done';
+```
+
+A failed query or an outstanding receipt, including one in quarantine, prevents
+starting an incompatible image. If automatic recovery is blocked, the failed
+release may still be unhealthy. Inspect `docker compose ps` and logs. Recover
+using a known-good **compatible** build with `DROP_PENDING_UPDATES=false`,
+review quarantined rows below, allow deliveries to finish and retry. Never
+remove receipts or reset the queue just to bypass this check.
+
 ### Switching to a local Telegram Bot API server
 
 Images older than `TELEGRAM_API_URL` support refuse to start with `MAX_FILE_SIZE` above 50 MiB and would talk to the cloud Bot API, which refuses the bot for 10 minutes after the switch. Switch in two deployments, so that an automatic rollback never lands on such an image:
@@ -241,10 +271,11 @@ The HTTP server listens on `0.0.0.0:8080` inside the container, but Compose does
 
 ```text
 GET /healthz   Telegram polling (`telegram_polling`), SQLite, yt-dlp, cookies (`yt_dlp_cookies`: ok/failed/unknown; no green for stale or unverified results), disk, and queue state as JSON
+GET /readyz    Docker readiness; isolated updates alone do not trigger rollback
 GET /metrics   Prometheus metrics
 ```
 
-Use an authenticated reverse proxy or a local-only port binding before exposing either endpoint.
+Use an authenticated reverse proxy or a local-only port binding before exposing any endpoint.
 
 ### Status message
 
@@ -252,7 +283,7 @@ With `STATUS_MESSAGE=true` (the default) the bot keeps a pinned status message i
 
 ### Prometheus scrape
 
-`/metrics` exports persistent counters (`musicbot_counter_total{name}`), per-stage latency quantiles and success ratios for the last hour (`musicbot_stage_seconds{stage,source,quantile}`, `musicbot_stage_ok_ratio{stage,source}`), and the Telegram cache hit ratio (`musicbot_cache_hit_ratio`). SQLite aggregates are cached for 30 seconds, so a 15-30 second scrape interval adds no database load:
+`/metrics` exports persistent counters (`musicbot_counter_total{name}`), per-stage latency quantiles and success ratios for the last hour (`musicbot_stage_seconds{stage,source,quantile}`, `musicbot_stage_ok_ratio{stage,source}`), and the Telegram cache hit ratio (`musicbot_cache_hit_ratio`). SQLite aggregates are cached for 30 seconds except for the live quarantine count:
 
 ```yaml
 scrape_configs:
