@@ -315,7 +315,12 @@ func retryableTelegramResponse(err error, retryTransient bool) bool {
 	if !ok {
 		return retryTransient && err != nil && !errors.Is(err, errUploadResponseTooLarge)
 	}
-	return apiErr.RetryAfter > 0 || retryTransient && apiErr.Code >= 500
+	// Only an explicit rate-limit rejection makes a non-idempotent send
+	// safe to repeat. A server error may include retry_after despite delivery.
+	if !retryTransient {
+		return apiErr.Code == http.StatusTooManyRequests && apiErr.RetryAfter > 0
+	}
+	return apiErr.RetryAfter > 0 || apiErr.Code >= 500
 }
 
 func APIError(err error) (tgbotapi.Error, bool) {

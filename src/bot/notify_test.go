@@ -262,7 +262,7 @@ func TestDirectNoticeRespectsMuteAndReportsDelivery(t *testing.T) {
 	}
 
 	for text, want := range map[string]string{
-		"/msg 12 hi": locale.Text("notice_muted_one", "en", "id", "12"),
+		"/msg 12 hi": locale.Text("notice_inactive_one", "en", "id", "12"),
 		"/msg 14 hi": locale.Text("notice_unreachable_one", "en", "id", "14"),
 		"/msg 15":    locale.Text("admin_usage", "en", "usage", "/msg &lt;tg_id&gt; &lt;текст&gt; — или ответом на сообщение"),
 		"/msg x hi":  locale.Text("admin_usage", "en", "usage", "/msg &lt;tg_id&gt; &lt;текст&gt; — или ответом на сообщение"),
