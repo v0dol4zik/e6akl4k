@@ -256,6 +256,14 @@ func (a *app) lastfmEnabled() bool {
 	return a.cfg.LastfmAPIKey != "" && a.store != nil
 }
 
+func (a *app) lastfmDisabledText(lang string) string {
+	text := locale.Text("lastfm_disabled", lang)
+	if a.store != nil {
+		text += "\n" + locale.Text("lastfm_unlink_hint", lang)
+	}
+	return text
+}
+
 func lastfmMenuText(name, lang string) string {
 	return locale.Text("lastfm_menu", lang, "user", html.EscapeString(name))
 }
@@ -314,25 +322,41 @@ func lastfmListKeyboard(key string, userID int64, count int, lang string) *tgbot
 	return &markup
 }
 
+func lastfmUnlinkArgs(args string) bool {
+	switch strings.ToLower(strings.TrimSpace(args)) {
+	case "off", "unlink", "выкл", "отвязать":
+		return true
+	}
+	return false
+}
+
+// Even observing an automatic language can upsert a broadcast recipient.
+func (a *app) lastfmUnlinkLanguage(user *tgbotapi.User) string {
+	if lang, ok := a.getLang(user.ID); ok {
+		return lang
+	}
+	return telegramLanguage(user.LanguageCode, "")
+}
+
 // handleLastfmCommand serves /lastfm: without arguments it opens the menu of the linked
 // profile, "off" unlinks it, and a name or profile link links a new one.
 func (a *app) handleLastfmCommand(message *tgbotapi.Message, lang string) {
 	chatID, userID := message.Chat.ID, message.From.ID
-	if !a.lastfmEnabled() {
-		a.sendText(chatID, locale.Text("lastfm_disabled", lang), "", nil)
+	args := strings.TrimSpace(message.CommandArguments())
+	if lastfmUnlinkArgs(args) {
+		a.unlinkLastfm(chatID, userID, lang, nil)
 		return
 	}
-	args := strings.TrimSpace(message.CommandArguments())
-	switch strings.ToLower(args) {
-	case "":
+	if !a.lastfmEnabled() {
+		a.sendText(chatID, a.lastfmDisabledText(lang), "", nil)
+		return
+	}
+	if args == "" {
 		if name := a.store.lastfmUser(a.ctx, userID); name != "" {
 			a.sendText(chatID, lastfmMenuText(name, lang), "HTML", lastfmMenuKeyboard(userID, lang))
 		} else {
 			a.sendText(chatID, locale.Text("lastfm_usage", lang), "HTML", nil)
 		}
-		return
-	case "off", "unlink", "выкл", "отвязать":
-		a.unlinkLastfm(chatID, userID, lang, nil)
 		return
 	}
 	name, ok := parseLastfmUser(args)
@@ -368,8 +392,12 @@ func (a *app) handleLastfmCommand(message *tgbotapi.Message, lang string) {
 
 func (a *app) unlinkLastfm(chatID, userID int64, lang string, callback *tgbotapi.CallbackQuery) {
 	text := locale.Text("lastfm_unlinked", lang)
-	if err := a.store.setLastfmUser(a.ctx, userID, ""); err != nil {
-		text = locale.Text("lastfm_error", lang, "error", html.EscapeString(err.Error()))
+	if a.store == nil {
+		text = a.lastfmDisabledText(lang)
+	} else if err := a.store.setLastfmUser(a.ctx, userID, ""); err != nil {
+		text = locale.Text("lastfm_unlink_failed", lang)
+	} else if !a.lastfmEnabled() {
+		text = locale.Text("lastfm_unlinked_off", lang)
 	}
 	if callback != nil {
 		a.safeEdit(callback, text, "HTML", nil)
@@ -386,9 +414,17 @@ func (a *app) handleLastfmCallback(callback *tgbotapi.CallbackQuery) {
 	if !ok || owner != strconv.FormatInt(userID, 10) {
 		return
 	}
-	lang := a.langOrDefault(userID)
+	if action == "unlink" {
+		a.unlinkLastfm(chatID, userID, a.lastfmUnlinkLanguage(callback.From), callback)
+		return
+	}
+	list, ok := lastfmListFor(action)
+	if action != "menu" && !ok {
+		return
+	}
+	lang := a.observeLanguage(callback.From, true, true)
 	if !a.lastfmEnabled() {
-		a.safeEdit(callback, locale.Text("lastfm_disabled", lang), "", nil)
+		a.safeEdit(callback, a.lastfmDisabledText(lang), "", nil)
 		return
 	}
 	name := a.store.lastfmUser(a.ctx, userID)
@@ -396,16 +432,11 @@ func (a *app) handleLastfmCallback(callback *tgbotapi.CallbackQuery) {
 		a.safeEdit(callback, locale.Text("lastfm_usage", lang), "HTML", nil)
 		return
 	}
-	switch action {
-	case "menu":
+	if action == "menu" {
 		a.safeEdit(callback, lastfmMenuText(name, lang), "HTML", lastfmMenuKeyboard(userID, lang))
 		return
-	case "unlink":
-		a.unlinkLastfm(chatID, userID, lang, callback)
-		return
 	}
-	list, ok := lastfmListFor(action)
-	if !ok || !a.allowUserRequest(chatID, userID, lang) {
+	if !a.allowUserRequest(chatID, userID, lang) {
 		return
 	}
 	status := a.safeEdit(callback, locale.Text("lastfm_loading", lang), "HTML", nil)

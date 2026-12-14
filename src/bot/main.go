@@ -243,7 +243,12 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		return
 	}
 	userID := message.From.ID
-	lang := a.observeLanguage(message.From, message.Chat.IsPrivate(), true)
+	var lang string
+	if message.Command() == "lastfm" && lastfmUnlinkArgs(message.CommandArguments()) {
+		lang = a.lastfmUnlinkLanguage(message.From)
+	} else {
+		lang = a.observeLanguage(message.From, message.Chat.IsPrivate(), true)
+	}
 	if message.IsCommand() {
 		if a.handleAdminCommand(message) {
 			return
@@ -451,6 +456,10 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		}
 	}
 	a.answerCallback(context.Background(), callback, "")
+	if strings.HasPrefix(data, "lfm:") {
+		a.handleLastfmCallback(callback)
+		return
+	}
 	if !strings.HasPrefix(data, "setlang:") {
 		a.observeLanguage(callback.From, callback.Message != nil && callback.Message.Chat != nil && callback.Message.Chat.IsPrivate(), true)
 	}
@@ -495,8 +504,6 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handleExportCallback(callback)
 	case strings.HasPrefix(data, "cover:"):
 		a.handleCoverCallback(callback)
-	case strings.HasPrefix(data, "lfm:"):
-		a.handleLastfmCallback(callback)
 	case strings.HasPrefix(data, "lfs:"):
 		a.handleLastfmPick(callback)
 	case strings.HasPrefix(data, notifyCallback):
