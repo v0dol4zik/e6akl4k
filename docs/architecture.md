@@ -76,7 +76,7 @@ Application files are relative to `src/bot/` in the table below; shared modules 
 | `downloader.go` | `yt-dlp`, metadata, playlist ranges, and output files. |
 | `archive.go` | ZIP creation and splitting; each track is deleted as soon as it is packed. |
 | `disk_budget.go` | Disk reservations for playlist batches and the byte-based ZIP batch size. |
-| `health.go` | `/healthz`, `/metrics`, and disk monitoring. |
+| `health.go` | `/healthz`, Docker readiness (`/readyz`), `/metrics`, and disk monitoring. |
 | `src/internal/locale/locales.go` | Russian and English interface copy. |
 | `bootstrap.sh` | One-time setup for Docker, cookie files, and persistent storage. |
 | `deploy.sh`, `rollback.sh` | Versioned deployment, SQLite backup, health verification, and rollback. |

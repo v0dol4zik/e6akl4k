@@ -16,13 +16,14 @@ fi
 restore_current() {
   if [[ -z "$recovery_image" || "$recovery_image" == "$previous" ]]; then
     echo "Нет другого известного рабочего образа для восстановления." >&2
-  elif start_image "$recovery_image"; then
+  elif prepare_image "$recovery_image" && start_image "$recovery_image"; then
     echo "Возвращён рабочий образ: $recovery_image." >&2
   else
     echo "Восстановить рабочий образ не удалось: $recovery_image." >&2
   fi
 }
 
+prepare_image "$previous"
 if ! start_image "$previous"; then
   echo "Rollback не удался: $previous." >&2
   restore_current

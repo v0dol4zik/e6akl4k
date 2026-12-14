@@ -170,6 +170,36 @@ or `docker system prune -a`; those commands can remove an inactive rollback
 image. Image rollback does not revert configuration or restore a database
 backup.
 
+### Rolling back across the delivery receipt boundary
+
+A pre-receipt bot (e.g. `cd31e42`) can resend a track already delivered by a
+newer bot. A database backup does not undo a delivery on Telegram. **Use the
+current deployment scripts even when targeting an old image.** A direct
+`docker compose up` or old copy of the scripts bypasses these checks.
+
+`deploy.sh` and `rollback.sh` check the target image for the Docker label
+`io.github.e6akl4k.delivery-receipts=1`, including during automatic recovery.
+Treat an unlabelled image as incompatible even if it happens to support receipts.
+For such an image the scripts check SQLite read-only before switching. If the
+service is running, they stop it and check again to catch a receipt written
+during shutdown. On a failed second check they attempt to restart the intact
+container. The check assumes a single writer instance managed by these scripts.
+
+Before a downgrade, use the actual `DATABASE_PATH` (including any override).
+On databases with a `delivery_receipts` table the following must return zero:
+
+```sql
+SELECT count(*) FROM delivery_receipts r JOIN telegram_updates u USING(update_id)
+WHERE u.status != 'done';
+```
+
+A failed query or an outstanding receipt, including one in quarantine, prevents
+starting an incompatible image. If automatic recovery is blocked, the failed
+release may still be unhealthy. Inspect `docker compose ps` and logs. Recover
+using a known-good **compatible** build with `DROP_PENDING_UPDATES=false`,
+review quarantined rows below, allow deliveries to finish and retry. Never
+remove receipts or reset the queue just to bypass this check.
+
 ### Switching to a local Telegram Bot API server
 
 Images older than `TELEGRAM_API_URL` support refuse to start with `MAX_FILE_SIZE` above 50 MiB and would talk to the cloud Bot API, which refuses the bot for 10 minutes after the switch. Switch in two deployments, so that an automatic rollback never lands on such an image:
@@ -241,10 +271,11 @@ The HTTP server listens on `0.0.0.0:8080` inside the container, but Compose does
 
 ```text
 GET /healthz   Telegram polling (`telegram_polling`), SQLite, yt-dlp, cookies (`yt_dlp_cookies`: ok/failed/unknown; no green for stale or unverified results), disk, and queue state as JSON
+GET /readyz    Docker readiness; isolated updates alone do not trigger rollback
 GET /metrics   Prometheus metrics
 ```
 
-Use an authenticated reverse proxy or a local-only port binding before exposing either endpoint.
+Use an authenticated reverse proxy or a local-only port binding before exposing any endpoint.
 
 ### Status message
 
@@ -252,7 +283,7 @@ With `STATUS_MESSAGE=true` (the default) the bot keeps a pinned status message i
 
 ### Prometheus scrape
 
-`/metrics` exports persistent counters (`musicbot_counter_total{name}`), per-stage latency quantiles and success ratios for the last hour (`musicbot_stage_seconds{stage,source,quantile}`, `musicbot_stage_ok_ratio{stage,source}`), and the Telegram cache hit ratio (`musicbot_cache_hit_ratio`). SQLite aggregates are cached for 30 seconds, so a 15-30 second scrape interval adds no database load:
+`/metrics` exports persistent counters (`musicbot_counter_total{name}`), per-stage latency quantiles and success ratios for the last hour (`musicbot_stage_seconds{stage,source,quantile}`, `musicbot_stage_ok_ratio{stage,source}`), and the Telegram cache hit ratio (`musicbot_cache_hit_ratio`). SQLite aggregates are cached for 30 seconds except for the live quarantine count:
 
 ```yaml
 scrape_configs:
@@ -293,3 +324,36 @@ go build -o musicbot ./src/bot
 ```
 
 The bot reads `.env` from the working directory; process environment variables take precedence. By default, `cookies.txt` is loaded from the same directory. Set a different path with `YTDLP_COOKIES_FILE`.
+
+### Isolated Telegram updates
+
+An unreadable saved update (including malformed JSON or a mismatched update ID)
+changes from `pending` to `quarantined`. Other updates continue in order within
+their lanes. No raw payload is logged. The original data and any receipt remain
+in SQLite until reviewed; neither startup nor dropping pending updates purges
+them. Treat them like a private backup. A database read/write failure is retried,
+not classified as a broken message.
+
+`/healthz` returns HTTP 503 with `update_queue: quarantined` and
+`quarantined_updates`; alert on `musicbot_updates_quarantined > 0` as well.
+Docker probes `/readyz`: isolation alone does not require replacing a working
+container. An actual queue access fault degrades both endpoints.
+
+To recover one row, stop the bot, make and verify a SQLite backup and inspect
+only the affected IDs in the configured database:
+
+```sql
+SELECT update_id, updated_at FROM telegram_updates WHERE status='quarantined';
+```
+
+After installing a compatible decoder or restoring the **original** payload
+from a trusted copy (never substitute another command), check that the update
+was not already acted on. In a maintenance window requeue just that ID, e.g.:
+
+```sql
+UPDATE telegram_updates SET status='pending', dispatched=0, updated_at=unixepoch()
+WHERE update_id=12345 AND status='quarantined';
+```
+
+Restart with `DROP_PENDING_UPDATES=false`. The bot reclassifies the lane; an
+unreadable row is isolated again. Do not clear the whole queue or its receipts.

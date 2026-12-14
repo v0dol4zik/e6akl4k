@@ -10,6 +10,7 @@ ARG BUILD_DATE
 RUN bash build-bot.sh /out/musicbot
 
 FROM debian:bookworm-slim
+LABEL io.github.e6akl4k.delivery-receipts="1"
 
 ARG TARGETARCH
 ARG YTDLP_VERSION=2026.11.23
@@ -95,6 +96,6 @@ USER 10001:10001
 # Allow 15s local setup + 30s cloud logout + 90s local getMe + 30s webhook
 # deletion + 75s first poll. A successful check ends the start period early.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=240s --retries=3 \
-    CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/healthz"]
+    CMD ["curl", "--fail", "--silent", "http://127.0.0.1:8080/readyz"]
 
 CMD ["musicbot"]

@@ -43,71 +43,7 @@ elif ! $SUDO docker image inspect -- "$TARGET_IMAGE" >/dev/null 2>&1; then
   $SUDO docker pull -- "$TARGET_IMAGE"
 fi
 
-# Normalize both Docker and Compose metadata to the same storage contract.
-# Keep resolved environments (which may contain secrets) off the command line.
-resolve_database() {
-  local path
-  path="$(jq -ser --arg root "$PROJECT_DIR" --arg mode "$1" '
-    def environment:
-      select(type == "array" and length > 0 and all(.[]; test("^[^=]+="))) |
-      map(capture("\\A(?<key>DATABASE_PATH|XDG_DATA_HOME|DOWNLOAD_DIR)=(?<value>.*)\\z"; "m")) |
-      select(length == (unique_by(.key) | length)) | from_entries;
-    def nonempty: gsub("^\\s+|\\s+$"; "") | select(length > 0);
-    def storage($name):
-      [.mounts[] | select(.target == ("/app/" + $name))] |
-      length == 1 and .[0].type == "bind" and .[0].source == ($root + "/" + $name);
-    if $mode == "compose" then
-      select(length == 2) | .[0] as $image | .[1].services.music_bot |
-      select((.working_dir // $image.WorkingDir) == "/app") |
-      select([.configs[]?, .secrets[]?, $image.Volumes[]?] | length == 0) |
-      {env:(($image.Env | environment) + (.environment | objects)),
-       mounts:(.volumes + [.tmpfs[]? | {target:split(":")[0]}])}
-    else
-      select(length == 1) | .[0] | select(.Config.WorkingDir == "/app" and has("Tmpfs")) |
-      {env:(.Config.Env | environment),
-       mounts:([.Mounts[] | {type:.Type, source:.Source, target:.Destination}] +
-               [(.Tmpfs // {}) | keys[] | {target:.}])}
-    end |
-    select(storage("cache") and storage("downloads")) |
-    select(all(.mounts[].target;
-      startswith("/") and (test("//|/\\.{1,2}(/|$)|/$|^/app$|^/app/(cache|downloads)/") | not))) |
-    .env | select(all(.DATABASE_PATH, .XDG_DATA_HOME, .DOWNLOAD_DIR;
-      . == null or (type == "string" and (test("[[:cntrl:]]") | not)))) |
-    (.DATABASE_PATH // "" | nonempty) //
-    (((.XDG_DATA_HOME // "" | nonempty) // (.DOWNLOAD_DIR // "" | nonempty) // "downloads") + "/musicbot.db")
-  ')" || return
-  [[ "$path" == /* ]] || path="/app/$path"
-  realpath -ms -- "$path"
-}
-
-[[ ! "$PROJECT_DIR" =~ [[:cntrl:]] ]] || exit 1
-container_db="$( {
-  $SUDO docker image inspect --format '{{json .Config}}' -- "$TARGET_IMAGE" &&
-    compose_image "$TARGET_IMAGE" config --format json
-} | resolve_database compose)" || {
-  echo "Не удалось определить DATABASE_PATH из Compose." >&2; exit 1;
-}
-case "$container_db" in
-  /app/cache/*|/app/downloads/*) database_path="$PROJECT_DIR/${container_db#/app/}" ;;
-  *) echo "DATABASE_PATH должен находиться внутри /app/cache или /app/downloads для резервного копирования." >&2; exit 1 ;;
-esac
-# Symlinks may resolve differently inside a bind mount, including dangling links.
-canonical="$($SUDO realpath -m -- "$database_path")"
-[[ "$canonical" == "$database_path" && "$container_db" != */.musicbot-sessions-* ]] || {
-  echo "DATABASE_PATH содержит ссылку или временный каталог." >&2; exit 1;
-}
-
-container="$(compose_image "$TARGET_IMAGE" ps --all -q music_bot)"
-if [[ -n "$container" ]]; then
-  [[ "$container" != *$'\n'* ]] || { echo "Найдено несколько контейнеров music_bot." >&2; exit 1; }
-  metadata='{"Config":{{json .Config}},"Mounts":{{json .Mounts}},"Tmpfs":{{json .HostConfig.Tmpfs}}}'
-  previous_db="$($SUDO docker inspect --format "$metadata" "$container" | resolve_database existing)" || {
-    echo "Не удалось проверить DATABASE_PATH и тома существующего контейнера." >&2; exit 1;
-  }
-  [[ "$previous_db" == "$container_db" ]] || {
-    echo "DATABASE_PATH отличается от пути в существующем контейнере. Проверьте данные перед сменой пути." >&2; exit 1;
-  }
-fi
+database_path="$(image_database "$TARGET_IMAGE")"
 available_kb="$(df -Pk "$PROJECT_DIR" | awk 'NR==2 {print $4}')"
 (( available_kb >= 524288 )) || { echo "Для безопасного деплоя нужно минимум 512 MiB свободного места." >&2; exit 1; }
 
@@ -150,7 +86,10 @@ backup_database() (
   $SUDO ln -T -- "$temporary" "$final"
 )
 
+database_existed=false
+container="$(compose_image "$TARGET_IMAGE" ps --all -q music_bot)"
 if $SUDO test -e "$database_path"; then
+  database_existed=true
   if ! $SUDO test -f "$database_path" || ! $SUDO test -s "$database_path"; then
     echo "DATABASE_PATH не является непустым обычным файлом." >&2
     exit 1
@@ -179,6 +118,10 @@ if [[ "$release_image" == "$previous_image" ]]; then
 fi
 [[ "$next_previous" != "$release_image" ]] || next_previous=""
 
+# Only a verified first installation may lack a database.
+if [[ -n "$container$previous_image$state_current$state_previous" || "$database_existed" == true ]]; then
+  prepare_image "$release_image"
+fi
 if start_image "$release_image"; then
   if save_image_state "$release_image" "$next_previous"; then
     echo "Развёрнут образ $TARGET_IMAGE ($release_image)."
@@ -190,7 +133,7 @@ fi
 
 if [[ -z "$previous_image" ]]; then
   echo "Предыдущий образ неизвестен; rollback невозможен." >&2
-elif start_image "$previous_image"; then
+elif prepare_image "$previous_image" && start_image "$previous_image"; then
   echo "Rollback выполнен: $previous_image." >&2
 else
   echo "Автоматический rollback не удался: $previous_image." >&2

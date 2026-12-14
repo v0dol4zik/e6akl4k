@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"slices"
@@ -150,4 +151,75 @@ func TestDirectNoticeAmbiguousDelivery(t *testing.T) {
 			checkDirectAudit(t, s, false)
 		})
 	}
+}
+
+// Interrupt after Telegram confirmed delivery, but before handleUpdate returns.
+// A cold start must not need a second successful finishUpdate or an in-memory receipt.
+func TestDirectNoticeRestartAfterDelivery(t *testing.T) {
+	for _, method := range []string{"sendMessage", "copyMessage"} {
+		t.Run(method, func(t *testing.T) {
+			a, s, bot := newNoticeTestApp(t)
+			parent := a.ctx
+			child, stop := context.WithCancel(parent)
+			defer stop()
+			a.ctx = child
+			msg := lastfmCommand(10, "/msg 11 hi")
+			if method == "copyMessage" {
+				msg = lastfmCommand(10, "/msg 11")
+				msg.ReplyToMessage = &tg.Message{MessageID: 42}
+			}
+			if ok, err := s.persistUpdate(parent, tg.Update{UpdateID: 37, Message: msg}); !ok || err != nil {
+				t.Fatal(err)
+			}
+			u, ok, err := s.takePersistedUpdate(parent, false)
+			if !ok || err != nil {
+				t.Fatal(err)
+			}
+			bot.onSend = func(id string, _ http.ResponseWriter) bool {
+				if id == "10" {
+					stop()
+				}
+				return false
+			}
+			done := a.handleUpdate(u)
+			if child.Err() == nil {
+				t.Fatal("expected interruption during admin response")
+			}
+			calls := bot.snapshot()
+			if len(calls) != 2 || calls[0].method != method || calls[0].chatID != "11" {
+				t.Fatal(calls)
+			}
+			// Simulate process loss before the outer dispatcher's completion callback.
+			if err = s.restorePersistedUpdates(parent); err != nil {
+				t.Fatal(err)
+			}
+			if next, replay, err := s.takePersistedUpdate(parent, false); err != nil || replay || !done {
+				t.Fatalf("done=%v replay=%v update=%d err=%v", done, replay, next.UpdateID, err)
+			}
+			checkDirectAudit(t, s, true)
+			checkMigrationValue(t, s.db, `SELECT count(*) FROM telegram_updates WHERE update_id=37 AND status='done' AND length(payload)=0`, 1)
+			if err = s.finishUpdate(parent, 37, true); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestDirectNoticeAckOnAuditError(t *testing.T) {
+	a, s, bot := newNoticeTestApp(t)
+	if _, err := s.db.Exec(`CREATE TRIGGER broken_audit BEFORE INSERT ON admin_audit BEGIN SELECT RAISE(ABORT,'audit unavailable'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	u := tg.Update{UpdateID: 38, Message: lastfmCommand(10, "/msg 11 hi")}
+	if _, err := s.persistUpdate(a.ctx, u); err != nil {
+		t.Fatal(err)
+	}
+	if !a.handleUpdate(u) {
+		t.Fatal("delivery should remain successful")
+	}
+	if calls := bot.snapshot(); len(calls) != 2 || calls[0].chatID != "11" {
+		t.Fatal(calls)
+	}
+	checkDirectAudit(t, s, false)
+	checkMigrationValue(t, s.db, `SELECT count(*) FROM telegram_updates WHERE update_id=38 AND status='done' AND length(payload)=0`, 1)
 }
