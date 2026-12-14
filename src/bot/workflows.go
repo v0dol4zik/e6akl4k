@@ -478,9 +478,10 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 				continue
 			}
 			started := time.Now()
-			err := a.sendCachedAudio(ctx, chatID, entry, lang)
+			confirmed, err := a.sendCachedAudio(ctx, chatID, entry, lang)
 			logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", true, "format", entry.Format)
 			if err == nil {
+				a.confirmMedia(receiptFrom(ctx), confirmed, true, 1)
 				mediaOperationFromContext(ctx).delivered(ctx)
 				a.store.increment(a.ctx, "cache_hits")
 				if fingerprintKeys[key] {
@@ -517,8 +518,8 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 		return true, nil, false, errCachePrepare
 	}
 	started := time.Now()
-	err = a.sendCachedAudio(ctx, chatID, entry, lang)
-	logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", false, "format", entry.Format)
+	confirmed, err := a.sendCachedAudio(ctx, chatID, entry, lang)
+	logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", !entry.staged, "format", entry.Format)
 	if err != nil {
 		if ctx.Err() != nil {
 			return true, nil, false, ctx.Err()
@@ -530,6 +531,7 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 		a.reportError(errorReport{Stage: "cache_send", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
 		return true, nil, false, errCacheDelivery
 	}
+	a.confirmMedia(receiptFrom(ctx), confirmed, !entry.staged, 1)
 	mediaOperationFromContext(ctx).delivered(ctx)
 	return true, &entry, false, nil
 }
@@ -579,7 +581,7 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 			result.TooLarge, result.Size = true, info.Size()
 			return cachedAudio{}, fileTooLargeError{Result: result, Limit: a.fileLimit()}
 		}
-		entry := cachedAudio{Key: urlKey, Title: result.Title, Artist: result.Artist, Duration: result.Duration, Format: format, Quality: quality, Size: info.Size(), Source: sourceHost(result.URL)}
+		entry := cachedAudio{staged: true, Key: urlKey, Title: result.Title, Artist: result.Artist, Duration: result.Duration, Format: format, Quality: quality, Size: info.Size(), Source: sourceHost(result.URL)}
 		if telegramAudioFormat(format) {
 			progress := newUploadBatchProgress(ctx, reporter, info.Size())
 			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, uploadFileForResult(result, progress))
@@ -631,7 +633,7 @@ func sourceHost(raw string) string {
 	return strings.ToLower(parsed.Hostname())
 }
 
-func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAudio, lang string, details ...downloadResult) error {
+func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAudio, lang string, details ...downloadResult) (bool, error) {
 	result := downloadResult{Title: entry.Title, Artist: entry.Artist, Duration: entry.Duration, Source: entry.Source, Quality: entry.Quality}
 	if len(details) > 0 {
 		result = details[0]
@@ -646,15 +648,15 @@ func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAud
 		document := tgbotapi.NewDocument(chatID, tgbotapi.FileID(entry.FileID))
 		document.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 		document.ParseMode = "HTML"
-		_, err := telegram.SendContext(ctx, a.bot, document)
-		return err
+		message, err := telegram.SendContext(ctx, a.bot, document)
+		return confirmedDocument(message), err
 	}
 	audio := tgbotapi.NewAudio(chatID, tgbotapi.FileID(entry.FileID))
 	audio.Title, audio.Performer = entry.Title, entry.Artist
 	audio.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 	audio.ParseMode = "HTML"
-	_, err := telegram.SendContext(ctx, a.bot, audio)
-	return err
+	message, err := telegram.SendContext(ctx, a.bot, audio)
+	return confirmedAudio(message), err
 }
 
 func invalidCachedFileError(err error) bool {
@@ -734,7 +736,8 @@ func (a *app) handleAdminStats(message *tgbotapi.Message) {
 		"cancelled", strconv.FormatInt(stats.Cancelled, 10),
 		"too_large", strconv.FormatInt(stats.TooLarge, 10),
 		"cookies", strconv.FormatInt(stats.CookieErrors, 10),
-		"hits", strconv.FormatInt(stats.CacheHits, 10),
+		"hits", strconv.FormatInt(stats.CachedDeliveries, 10),
+		"total", strconv.FormatInt(stats.DeliveredTracks, 10),
 		"searches", strconv.FormatInt(stats.Searches, 10),
 		"limited", strconv.FormatInt(stats.RateLimited, 10),
 		"rejected", strconv.FormatInt(stats.QueueRejected, 10))
@@ -922,12 +925,11 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 		reporter.stage(locale.Text("batch_progress", lang, "current", strconv.Itoa(i+1), "total", strconv.Itoa(total), "title", html.EscapeString(shortenRunes(firstNonEmpty(preview.Title, rawURL), 80))))
 		item := pendingURL{URL: rawURL, ChatID: pending.ChatID, UserID: pending.UserID, Preview: preview}
 		if pending.Delivery != "zip" {
-			if delivered, handled, err := a.sendBatchCached(ctx, chatID, item, format, quality, lang); handled {
+			if delivered, handled, err := a.sendBatchCached(ctx, chatID, i+1, item, format, quality, lang); handled {
 				if err != nil {
 					return report, err
 				}
 				if delivered {
-					receiptFrom(ctx).confirm(i + 1)
 					report.Delivered++
 				} else {
 					report.Failed++
@@ -1001,7 +1003,7 @@ func (a *app) hasCachedAudio(ctx context.Context, item pendingURL, format, quali
 
 // sendBatchCached re-sends a batch link from the file_id cache. handled is false when there is no
 // usable cache entry and the link must be downloaded.
-func (a *app) sendBatchCached(ctx context.Context, chatID int64, item pendingURL, format, quality, lang string) (delivered, handled bool, interrupted error) {
+func (a *app) sendBatchCached(ctx context.Context, chatID int64, position int, item pendingURL, format, quality, lang string) (delivered, handled bool, interrupted error) {
 	if a.store == nil {
 		return false, false, nil
 	}
@@ -1019,9 +1021,10 @@ func (a *app) sendBatchCached(ctx context.Context, chatID int64, item pendingURL
 			continue
 		}
 		started := time.Now()
-		err := a.sendCachedAudio(ctx, chatID, entry, lang)
+		confirmed, err := a.sendCachedAudio(ctx, chatID, entry, lang)
 		logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "media_size_bytes", entry.Size, "cache_hit", true, "format", entry.Format)
 		if err == nil {
+			a.confirmMedia(receiptFrom(ctx), confirmed, true, position)
 			mediaOperationFromContext(ctx).delivered(ctx)
 			a.store.increment(a.ctx, "cache_hits")
 			return true, true, nil

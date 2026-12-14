@@ -376,11 +376,10 @@ func (a *app) handleAdminPerf(message *tgbotapi.Message) {
 	}
 	lang := a.langOrDefault(message.From.ID)
 	lines := []string{locale.Text("admin_perf_title", lang, "window", label)}
-	stats, _ := a.store.stats(a.ctx)
-	totalDeliveries := stats.DownloadsOK + stats.DownloadsPartial + stats.DownloadsFailed + stats.CacheHits
-	cacheRatio := int64(0)
-	if totalDeliveries > 0 {
-		cacheRatio = stats.CacheHits * 100 / totalDeliveries
+	stats, err := a.store.stats(a.ctx)
+	if err != nil {
+		a.adminStoreError(message, err)
+		return
 	}
 	remoteOK, remoteTotal := 0, 0
 	for _, row := range rows {
@@ -389,7 +388,10 @@ func (a *app) handleAdminPerf(message *tgbotapi.Message) {
 			remoteTotal += row.Count
 		}
 	}
-	lines = append(lines, locale.Text("admin_perf_summary", lang, "hits", strconv.FormatInt(stats.CacheHits, 10), "ratio", strconv.FormatInt(cacheRatio, 10), "remote_ok", strconv.Itoa(remoteOK), "remote_total", strconv.Itoa(remoteTotal)))
+	lines = append(lines, locale.Text("admin_perf_summary", lang,
+		"hits", strconv.FormatInt(stats.CachedDeliveries, 10), "total", strconv.FormatInt(stats.DeliveredTracks, 10),
+		"ratio", fmt.Sprintf("%.0f", stats.cacheHitRatio()*100),
+		"remote_ok", strconv.Itoa(remoteOK), "remote_total", strconv.Itoa(remoteTotal)))
 	for index, row := range rows {
 		if index >= 12 {
 			lines = append(lines, locale.Text("admin_more_stages", lang, "count", strconv.Itoa(len(rows)-index)))

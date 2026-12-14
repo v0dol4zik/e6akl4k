@@ -96,6 +96,7 @@ func TestCachedFLACUsesTelegramDocument(t *testing.T) {
 	cfg := config{DownloadWorkers: 1, DownloadQueueSize: 1, LookupWorkers: 1, LookupQueueSize: 1, RateLimit: 5, RateWindow: time.Minute, CacheTTL: time.Hour}
 	app := newAppWithServices(context.Background(), bot, &downloader{downloadDir: t.TempDir()}, state, cfg)
 	handled, delivered, _, _ := app.tryCachedDownload(context.Background(), 10, pending, "flac", "best", "en", nil)
+	checkTracks(t, state, 1, 1)
 	if !handled || delivered == nil || documentCalls.Load() != 1 {
 		t.Fatalf("handled=%v succeeded=%v document calls=%d", handled, delivered != nil, documentCalls.Load())
 	}
@@ -511,6 +512,10 @@ func newBatchHarness(t *testing.T) *batchHarness {
 				fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"date":1,"chat":{"id":10,"type":"private"},"audio":{"file_id":"cached-file","file_unique_id":"u","duration":1}}}`)
 				return
 			}
+			if method == "sendDocument" {
+				fmt.Fprint(w, `{"ok":true,"result":{"message_id":3,"document":{"file_id":"doc"}}}`)
+				return
+			}
 			if method == "answerInlineQuery" || r.FormValue("inline_message_id") != "" {
 				fmt.Fprint(w, `{"ok":true,"result":true}`)
 				return
@@ -743,6 +748,7 @@ func TestBatchZIPDeliverySendsOneArchive(t *testing.T) {
 	h.deliveryPrompt(t, h.snapshot())
 	h.app.handleCallback(batchCallback("delivery:zip:mp3:320:" + key))
 	calls := h.snapshot()
+	checkTracks(t, h.state, 2, 0)
 	if got := h.count("sendDocument", calls); got != 1 {
 		t.Fatalf("sendDocument calls=%d, calls=%#v", got, calls)
 	}

@@ -38,10 +38,10 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 		}
 		if result.Cached != nil {
 			started := time.Now()
-			err := a.sendCachedAudio(ctx, chatID, *result.Cached, lang, result)
+			confirmed, err := a.sendCachedAudio(ctx, chatID, *result.Cached, lang, result)
 			logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, err == nil, "format", format, "quality", result.Quality, "cache_hit", true)
 			if err == nil {
-				receiptFrom(ctx).confirm(result.Position)
+				a.confirmMedia(receiptFrom(ctx), confirmed, true, result.Position)
 				mediaOperationFromContext(ctx).delivered(ctx)
 				a.store.increment(a.ctx, "cache_hits")
 				report.Delivered++

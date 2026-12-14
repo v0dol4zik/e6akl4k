@@ -155,6 +155,7 @@ func TestDiskStaleFallbackRequiresDefinitiveRejectionAndSpace(t *testing.T) {
 				base.handler.ServeHTTP(w, r)
 			})}
 			report, err := a.downloadBatch(t.Context(), 10, pendingURL{Batch: []string{item.URL}, BatchPreviews: []mediaPreview{item.Preview}}, "mp3", "320", "en", nil, nil)
+			checkTracks(t, h.state, tc.wantSent, 0)
 			_, statErr := os.Stat(started)
 			if attempts != 1 || report.Delivered != tc.wantSent || (statErr == nil) != (tc.wantSent == 1) || errors.Is(err, errDiskFull) != tc.wantDenied {
 				t.Fatalf("cached attempts=%d delivered=%d fallback started=%t err=%v; want one cache attempt, sent=%d disk denied=%t", attempts, report.Delivered, statErr == nil, err, tc.wantSent, tc.wantDenied)

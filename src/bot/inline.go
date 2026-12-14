@@ -25,6 +25,8 @@ const (
 var youtubeIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 type inlineCandidate struct {
+	selections map[int]bool // ready choices observed during this candidate’s lifetime
+	readyAudio bool         // result type at query time; cache contents can change before selection
 	URL        string
 	CacheKey   string
 	Title      string
@@ -137,14 +139,28 @@ func (s *inlineService) storeCandidate(candidate inlineCandidate) (string, error
 	return id, nil
 }
 
-func (s *inlineService) takeCandidate(id string, userID int64) (inlineCandidate, bool) {
+func (s *inlineService) takeCandidate(id string, userID int64, updateID int) (inlineCandidate, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	candidate, ok := s.candidates[id]
 	if !ok || candidate.UserID != userID || time.Now().After(candidate.ExpiresAt) {
 		return inlineCandidate{}, false
 	}
-	delete(s.candidates, id)
+	// Personal ready audio can be selected again. A replay has the same
+	// update ID, and after restart the candidate itself is gone. Loading
+	// articles remain single-use, as do calls without an update identity.
+	if candidate.readyAudio && updateID > 0 {
+		if candidate.selections[updateID] {
+			return inlineCandidate{}, false
+		}
+		if candidate.selections == nil {
+			candidate.selections = make(map[int]bool)
+		}
+		candidate.selections[updateID] = true
+		s.candidates[id] = candidate
+	} else {
+		delete(s.candidates, id)
+	}
 	return candidate, true
 }
 

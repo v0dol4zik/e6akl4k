@@ -629,7 +629,7 @@ func TestFingerprintDownloadHistoryResendsTheDeliveredFile(t *testing.T) {
 				t.Error(err)
 			}
 			files = append(files, r.FormValue("audio"))
-			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":10,"type":"private"}}}`)
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"audio":{"file_id":"cached"},"chat":{"id":10,"type":"private"}}}`)
 		default:
 			fmt.Fprint(w, `{"ok":true,"result":{"message_id":2,"chat":{"id":10,"type":"private"}}}`)
 		}
@@ -657,6 +657,7 @@ func TestFingerprintDownloadHistoryResendsTheDeliveredFile(t *testing.T) {
 		t.Fatalf("history = %+v, %v", items, err)
 	}
 	a.handleHistoryChoice(&tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 10}, Data: fmt.Sprintf("hist:%d", items[0].ID)})
+	checkTracks(t, state, 2, 2)
 	if len(files) != 2 || files[0] != entry.FileID || files[1] != entry.FileID {
 		t.Fatalf("audio sends = %v", files)
 	}

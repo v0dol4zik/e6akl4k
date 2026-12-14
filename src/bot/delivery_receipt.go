@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"sync"
 	"time"
 
 	tg "github.com/go-telegram-bot-api/telegram-bot-api/v5"
@@ -17,6 +17,7 @@ type deliveryReceipt struct {
 	Pending         pendingURL
 	Format, Quality string
 	Confirmed       map[int]bool
+	mu              sync.Mutex // serialize confirmation through commit or receipt-only fallback
 	store           *store
 	id              int
 	failed          bool
@@ -30,7 +31,12 @@ func receiptFrom(ctx context.Context) *deliveryReceipt {
 }
 
 func (r *deliveryReceipt) complete() bool {
-	if r == nil || len(r.Confirmed) == 0 {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.Confirmed) == 0 {
 		return false
 	}
 	count := selectedTrackCount(r.Pending)
@@ -46,34 +52,83 @@ func (r *deliveryReceipt) complete() bool {
 	return true
 }
 
-func (r *deliveryReceipt) sent(pos int) bool { return r != nil && r.Confirmed[pos] }
+func (r *deliveryReceipt) sent(pos int) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.Confirmed[pos]
+}
 
 // Persist independently of the cancelled request. An in-flight API call with
 // no positive response remains ambiguous and must not be recorded as delivered.
 func (r *deliveryReceipt) save() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.saveLocked()
+}
+
+func (r *deliveryReceipt) saveLocked() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	return r.write(ctx, r.store.db)
+}
+
+func (r *deliveryReceipt) write(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) error {
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
-	_, err = r.store.db.ExecContext(ctx, `INSERT INTO delivery_receipts(update_id,receipt)
+	_, err = db.ExecContext(ctx, `INSERT INTO delivery_receipts(update_id,receipt)
  SELECT update_id,? FROM telegram_updates WHERE update_id=? AND status='pending'
  ON CONFLICT(update_id) DO UPDATE SET receipt=excluded.receipt`, data, r.id)
 	return err
 }
 
-func (r *deliveryReceipt) confirm(positions ...int) {
-	if r == nil || len(positions) == 0 {
-		return
+// Recovery keeps the SDK's original decoded positions. Metrics additionally
+// require positive evidence of the media, not just a nil SDK error.
+type confirmedPosition struct {
+	position int
+	measured bool
+}
+
+func (a *app) confirmPositions(r *deliveryReceipt, positions []confirmedPosition, cached bool) {
+	if r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
 	}
-	for _, pos := range positions {
-		r.Confirmed[pos] = true
+	count := 0
+	changed := false
+	for _, p := range positions {
+		if r != nil {
+			if r.Confirmed[p.position] {
+				continue
+			}
+			r.Confirmed[p.position] = true
+			changed = true
+		}
+		if p.measured {
+			count++
+		}
 	}
-	if err := r.save(); err != nil {
-		log.Printf("Сохранить подтверждение доставки %d: %v", r.id, err)
-		r.failed = true
+	if changed || count > 0 {
+		a.store.recordTracks(r, count, cached)
 	}
+}
+
+func confirmedAudio(m tg.Message) bool {
+	return m.MessageID > 0 && m.Audio != nil && m.Audio.FileID != ""
+}
+
+func confirmedDocument(m tg.Message) bool {
+	return m.MessageID > 0 && m.Document != nil && m.Document.FileID != ""
+}
+
+func (a *app) confirmMedia(r *deliveryReceipt, measured, cached bool, position int) {
+	a.confirmPositions(r, []confirmedPosition{{position, measured}}, cached)
 }
 
 // The dispatcher serializes normal updates by owner. Priority cancellations
