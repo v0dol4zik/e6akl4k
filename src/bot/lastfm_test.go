@@ -334,3 +334,51 @@ func TestLastfmIsHiddenWithoutAKey(t *testing.T) {
 		t.Fatalf("calls = %#v", calls)
 	}
 }
+
+func TestLastfmUnlinkWithoutAKey(t *testing.T) {
+	telegram := &exportTelegram{}
+	application, state := newLastfmTestApp(t, telegram)
+	application.cfg.LastfmAPIKey = ""
+	fake := &lastfmFake{}
+	fake.install(t)
+	link := func() {
+		t.Helper()
+		if err := state.setLastfmUser(application.ctx, 10, "RJ"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link()
+	application.handleMessage(lastfmCommand(10, "/lastfm other"))
+	application.handleCallback(lastfmCallback(10, "lfm:10:recent:10"))
+	calls := telegram.snapshot()
+	if len(calls) != 2 {
+		t.Fatalf("disabled responses = %#v", calls)
+	}
+	for _, call := range calls {
+		if !strings.Contains(call.text, "/lastfm off") || strings.Contains(call.text, "RJ") {
+			t.Errorf("expected unlink instructions without a profile name, got %q", call.text)
+		}
+	}
+	application.handleCallback(lastfmCallback(11, "lfm:10:unlink"))
+	if calls := telegram.snapshot(); len(calls) != 0 || state.lastfmUser(application.ctx, 10) != "RJ" {
+		t.Fatalf("disabled menu must still enforce ownership: %#v", calls)
+	}
+	checkUnlinked := func(method string) {
+		t.Helper()
+		calls := telegram.snapshot()
+		if len(calls) != 1 || calls[0].method != method || !strings.Contains(calls[0].text, "unlinked") || strings.Contains(calls[0].text, "/lastfm") {
+			t.Fatalf("expected unlink confirmation without a relink prompt: %#v", calls)
+		}
+		if got := state.lastfmUser(application.ctx, 10); got != "" {
+			t.Fatalf("profile after unlink = %q", got)
+		}
+	}
+	application.handleMessage(lastfmCommand(10, "/lastfm off"))
+	checkUnlinked("sendMessage")
+	link()
+	application.handleCallback(lastfmCallback(10, "lfm:10:unlink"))
+	checkUnlinked("editMessageText")
+	if fake.lastQuery() != nil {
+		t.Error("disabled integration contacted last.fm")
+	}
+}
