@@ -129,7 +129,7 @@ func TestBatchDownloadsOverlapPreserveOrderAndDeduplicateAliases(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
+		r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil, nil)
 		done <- outcome{r, err}
 	}()
 	for _, id := range []string{"aaaaaaaaaaa", "bbbbbbbbbbb"} {
@@ -215,7 +215,7 @@ func TestBatchContinuationWorksWithoutWaitingQueueAndCancellationCleansFiles(t *
 			items := []pendingURL{{URL: "https://youtu.be/aaaaaaaaaaa"}, {URL: "https://youtu.be/bbbbbbbbbbb"}}
 			done := make(chan error, 1)
 			go func() {
-				r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil)
+				r, err := h.app.downloadConcurrent(ctx, items, "mp3", "best", nil, nil)
 				h.app.downloader.clearSessions(r)
 				done <- err
 			}()
@@ -581,7 +581,7 @@ func TestPlaylistSnapshotReusesPositionsCacheAndAliases(t *testing.T) {
 	cacheTrack(t, h.state, "bbbbbbbbbbb", "Cached")
 	snapshot := youtubePlaylistSnapshot("https://youtube.com/playlist?list=PLx", &mediaInfo{Entries: []*mediaInfo{{ID: "aaaaaaaaaaa", Title: "First", Duration: 180}, nil, {ID: "bbbbbbbbbbb", Title: "Cached", Duration: 180}, {ID: "aaaaaaaaaaa", Title: "Repeat", Duration: 180}}})
 	pending := pendingURL{RangeStart: 1, RangeEnd: 4, Preview: mediaPreview{IsPlaylist: true, TrackCount: 4, PlaylistSnapshot: snapshot}}
-	results, err := h.app.downloadPlaylistRange(context.Background(), pending, "mp3", "320", "en", 1, 4, nil)
+	results, err := h.app.downloadPlaylistRange(context.Background(), pending, "mp3", "320", "en", 1, 4, nil, nil)
 	defer h.app.downloader.clearSessions(results)
 	if err != nil || len(results) != 4 {
 		t.Fatalf("results=%+v err=%v", results, err)

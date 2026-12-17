@@ -237,7 +237,7 @@ func TestTracklistCacheSkipsFullDownloadGate(t *testing.T) {
 	}
 	defer release()
 	pending := pendingURL{Preview: mediaPreview{IsPlaylist: true, TrackCount: 2, Extractor: tracklistExtractor, Tracks: []exportTrack{{Artist: "Artist", Title: "One"}, {Artist: "Artist", Title: "Two"}}}}
-	results, err := h.app.downloadPlaylistRange(ctx, pending, "mp3", "320", "en", 1, 2, nil)
+	results, err := h.app.downloadPlaylistRange(ctx, pending, "mp3", "320", "en", 1, 2, nil, nil)
 	if err != nil || len(results) != 2 || results[0].Cached == nil || results[1].Cached == nil {
 		t.Fatalf("results=%+v err=%v", results, err)
 	}

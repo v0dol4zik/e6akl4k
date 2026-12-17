@@ -30,13 +30,13 @@ func searchedTracklist(preview mediaPreview) bool {
 // downloadPlaylistRange prepares a playlist part under the global download
 // gate. Snapshots and searched tracklists use at most two per-track slots;
 // legacy playlist previews retain their original single-process path.
-func (a *app) downloadPlaylistRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, reporter *statusReporter) ([]downloadResult, error) {
+func (a *app) downloadPlaylistRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, reporter *statusReporter, progress downloadProgress) ([]downloadResult, error) {
 	queued := func(position int) {
 		reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position)))
 	}
 	if !searchedTracklist(pending.Preview) {
 		if hasPlaylistSnapshot(pending.Preview, start, end) {
-			return a.downloadSnapshotRange(ctx, pending, format, quality, lang, start, end, queued)
+			return a.downloadSnapshotRange(ctx, pending, format, quality, lang, start, end, queued, progress)
 		}
 		return a.runDownloadRangeQueuedWithPreview(ctx, pending.URL, format, quality, start, end, pending.Preview, queued, nil)
 	}

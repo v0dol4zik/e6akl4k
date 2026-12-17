@@ -848,6 +848,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		return
 	}
 	var trackStarted, lastProgress time.Time
+	// ZIPs need local files, but still use the video IDs selected at preview time.
+	useSnapshot := pending.Preview.IsPlaylist && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
 	reporter.stage(locale.Text("stage_source", lang))
 	queued := func(position int) {
 		if status != nil {
@@ -869,6 +871,10 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			eta = formatETA(remaining, lang)
 		}
 		text := locale.Text("download_progress", lang, "current", strconv.Itoa(current), "total", strconv.Itoa(total), "eta", eta)
+		if useSnapshot {
+			reporter.stage(text)
+			return
+		}
 		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *downloadCancelKeyboard(cancelKey, lang))
 		edit.ParseMode = "HTML"
 		if _, err := telegram.Send(a.bot, edit); err != nil {
@@ -876,10 +882,12 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}
 	var results []downloadResult
-	// ZIPs need local files, but still use the video IDs selected at preview time.
-	useSnapshot := pending.Preview.IsPlaylist && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
 	if len(earlyOversized) > 0 || useSnapshot {
-		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter)
+		var zipProgress downloadProgress
+		if pending.Delivery == "zip" {
+			zipProgress = progress
+		}
+		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter, zipProgress)
 	} else {
 		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
 	}
@@ -1069,7 +1077,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 				return
 			}
 			reporter.stage(locale.Text("download_batch", lang, "start", strconv.Itoa(batchStart), "end", strconv.Itoa(batchEnd), "total", strconv.Itoa(end)))
-			results, err := a.downloadPlaylistRange(lease.bind(pipelineCtx), pending, format, quality, lang, batchStart, batchEnd, reporter)
+			results, err := a.downloadPlaylistRange(lease.bind(pipelineCtx), pending, format, quality, lang, batchStart, batchEnd, reporter, nil)
 			setDeliveryPositions(results, batchStart)
 			batch := playlistBatch{tracks: part, results: results, err: err, lease: lease}
 			select {

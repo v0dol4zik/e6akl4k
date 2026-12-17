@@ -74,7 +74,7 @@ func (a *app) playlistSelectionOversized(pending pendingURL, format, quality str
 	return count > 0 && len(a.oversizedSnapshotTracks(a.ctx, pending, start, start+count-1, format, quality)) == count
 }
 
-func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, queued func(int)) ([]downloadResult, error) {
+func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, queued func(int), progress downloadProgress) ([]downloadResult, error) {
 	tracks := pending.Preview.PlaylistSnapshot
 	results := make([]downloadResult, end-start+1)
 	var items []pendingURL
@@ -98,7 +98,12 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 		items = append(items, item)
 		positions = append(positions, i)
 	}
-	downloaded, err := a.downloadConcurrent(ctx, items, format, quality, queued)
+	var report downloadProgress
+	if progress != nil {
+		// Positions resolved during preflight also belong to the selected range.
+		report = func(completed, total int) { progress(len(results)-total+completed, len(results)) }
+	}
+	downloaded, err := a.downloadConcurrent(ctx, items, format, quality, queued, report)
 	if err != nil && len(downloaded) == 0 {
 		return nil, err
 	}

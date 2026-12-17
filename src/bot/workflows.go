@@ -940,7 +940,7 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 		positions = append(positions, i+1)
 		uncached = append(uncached, item)
 	}
-	results, downloadErr := a.downloadConcurrent(ctx, uncached, format, quality, func(position int) { reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position))) })
+	results, downloadErr := a.downloadConcurrent(ctx, uncached, format, quality, func(position int) { reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position))) }, nil)
 	defer a.downloader.clearSessions(results)
 	for i := range min(len(results), len(positions)) {
 		results[i].Position = positions[i]
