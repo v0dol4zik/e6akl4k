@@ -876,9 +876,9 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}
 	var results []downloadResult
-	// Short selections can also have cache hits, even when every estimate fits.
-	cacheableSnapshot := pending.Preview.IsPlaylist && pending.Delivery != "zip" && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
-	if len(earlyOversized) > 0 || cacheableSnapshot {
+	// ZIPs need local files, but still use the video IDs selected at preview time.
+	useSnapshot := pending.Preview.IsPlaylist && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
+	if len(earlyOversized) > 0 || useSnapshot {
 		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter)
 	} else {
 		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
