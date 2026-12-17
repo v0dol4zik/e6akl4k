@@ -94,7 +94,12 @@ type trackAdmission struct {
 
 func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), format, quality string) (func(), error) {
 	started := time.Now()
-	b.once.Do(func() { _, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued) })
+	b.once.Do(func() {
+		_, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued)
+		if errors.Is(b.err, queue.ErrFull) && a.store != nil {
+			a.store.increment(a.ctx, "queue_rejected")
+		}
+	})
 	b.mu.Lock()
 	slot, err := b.initial, b.err
 	b.initial = nil
