@@ -111,8 +111,12 @@ func TestDelayedCacheFeedback(t *testing.T) {
 					if tc.name == "other chat" {
 						cb.Message.Chat.ID++
 					}
-					if a.cancelActiveDownload(cb) != (tc.name == "cancel status") {
-						t.Fatal("incorrect cancellation permissions")
+					want := "download_inactive"
+					if tc.name == "cancel status" {
+						want = "download_cancel_requested"
+					}
+					if got := a.cancelActiveDownload(cb); got != want {
+						t.Fatalf("cancel feedback=%q, want %q", got, want)
 					}
 				case "cancel choice":
 					a.handlePendingCancel(batchCallback("cancel:" + key))

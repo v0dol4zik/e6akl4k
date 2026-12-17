@@ -455,6 +455,7 @@ var texts = map[string]map[string]string{
 	"eta_hours_minutes":         {"ru": "около {hours} ч. {minutes} мин.", "en": "about {hours} h. {minutes} min."},
 	"download_inactive":         {"ru": "эта загрузка уже не активна.", "en": "this download is no longer active."},
 	"download_cancel_requested": {"ru": "запрос на отмену принят.", "en": "cancellation requested."},
+	"download_cancel_failed":    {"ru": "не удалось сохранить отмену. попробуй ещё раз.", "en": "couldn't save the cancellation. please try again."},
 	"download_cancelled": {
 		"ru": "загрузка отменена. подтверждено отправленных треков: {sent}. отправка без подтверждения ещё может завершиться.",
 		"en": "download cancelled. confirmed tracks: {sent}. an unconfirmed send may still arrive.",

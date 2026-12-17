@@ -21,10 +21,36 @@ type deliveryReceipt struct {
 	store           *store
 	id              int
 	failed          bool
+	cancelled       bool
 	noticeDelivered bool // dispatch goroutine only; never serialized as media
 }
 
 type receiptKey struct{}
+
+// Wait for an in-flight cancellation before deciding the shutdown outcome.
+func (r *deliveryReceipt) wasCancelled() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cancelled
+}
+
+func (r *deliveryReceipt) cancel() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.cancelled {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := r.store.finishUpdate(ctx, r.id, true); err != nil {
+		return err
+	}
+	r.cancelled = true
+	return nil
+}
 
 func receiptFrom(ctx context.Context) *deliveryReceipt {
 	r, _ := ctx.Value(receiptKey{}).(*deliveryReceipt)

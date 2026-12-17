@@ -95,9 +95,10 @@ type pendingURL struct {
 }
 
 type activeDownload struct {
-	cancel context.CancelFunc
-	chatID int64
-	userID int64
+	cancel  context.CancelFunc
+	chatID  int64
+	userID  int64
+	receipt *deliveryReceipt
 }
 
 type config = settings.Config
@@ -188,7 +189,9 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 }
 
 func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
-	if a.ctx.Err() != nil {
+	// A priority cancellation already taken from the queue can race shutdown.
+	downloadCancel := update.CallbackQuery != nil && strings.HasPrefix(update.CallbackQuery.Data, "cancel_download:")
+	if a.ctx.Err() != nil && !downloadCancel {
 		return false
 	}
 	var receipt *deliveryReceipt
@@ -201,8 +204,8 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 		if receipt != nil && receipt.failed {
 			success = false
 		}
-		if a.ctx.Err() != nil {
-			success = receipt.complete() || (receipt != nil && receipt.noticeDelivered)
+		if a.ctx.Err() != nil && !downloadCancel {
+			success = receipt.complete() || receipt.wasCancelled() || (receipt != nil && receipt.noticeDelivered)
 		}
 	}()
 	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {
@@ -433,10 +436,7 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		// Signal first. The callback acknowledges the request; only the job reports its outcome.
 		var feedbackKey string
 		if downloadCancel {
-			feedbackKey = "download_inactive"
-			if a.cancelActiveDownload(callback) {
-				feedbackKey = "download_cancel_requested"
-			}
+			feedbackKey = a.cancelActiveDownload(callback)
 		} else {
 			a.handleInlineCancel(callback)
 		}
@@ -609,7 +609,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		return
 	}
 	parent := a.ctx
-	if receipt := a.receiptFor(userID); receipt != nil {
+	receipt := a.receiptFor(userID)
+	if receipt != nil {
 		receipt.Pending, receipt.Format, receipt.Quality = pending, format, quality
 		receipt.Pending.Recognition = nil
 		if err := receipt.save(); err != nil {
@@ -649,16 +650,22 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	}
 	defer func() {
 		if a.store != nil {
-			a.store.recordDownload(a.ctx, userID, sourceHost(url), format+":"+quality, historyStatus, time.Since(historyStarted), historyError, historyKey, historyTitle, historyArtist)
+			ctx := a.ctx
+			if receipt.wasCancelled() {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(context.Background(), 4*time.Second)
+				defer stop()
+			}
+			a.store.recordDownload(ctx, userID, sourceHost(url), format+":"+quality, historyStatus, time.Since(historyStarted), historyError, historyKey, historyTitle, historyArtist)
 			switch historyStatus {
 			case "delivered":
-				a.store.increment(a.ctx, "downloads_ok")
+				a.store.increment(ctx, "downloads_ok")
 			case "partial":
-				a.store.increment(a.ctx, "downloads_partial")
+				a.store.increment(ctx, "downloads_partial")
 			case "failed", "delivery_failed":
-				a.store.increment(a.ctx, "downloads_failed")
+				a.store.increment(ctx, "downloads_failed")
 			case "cancelled":
-				a.store.increment(a.ctx, "downloads_cancelled")
+				a.store.increment(ctx, "downloads_cancelled")
 			}
 		}
 		switch historyStatus {
@@ -672,7 +679,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}()
 	a.mu.Lock()
-	a.active[cancelKey] = activeDownload{cancel: cancel, chatID: chatID, userID: userID}
+	a.active[cancelKey] = activeDownload{cancel: cancel, chatID: chatID, userID: userID, receipt: receipt}
 	a.mu.Unlock()
 	// A delayed keyboard may still be cancelled using the old status button.
 	// Only the cancellation handle survives; the user and worker slots do not.
@@ -1376,17 +1383,26 @@ func (a *app) downloadRangeInSlot(ctx context.Context, url, format, quality stri
 	return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), url, format, quality, start, end, preview, progress)
 }
 
-func (a *app) cancelActiveDownload(callback *tgbotapi.CallbackQuery) bool {
+func (a *app) cancelActiveDownload(callback *tgbotapi.CallbackQuery) string {
 	key := strings.TrimPrefix(callback.Data, "cancel_download:")
 	chatID := callback.From.ID
 	if callback.Message != nil && callback.Message.Chat != nil {
 		chatID = callback.Message.Chat.ID
 	}
 	download, ok := a.getActiveDownload(key, callback.From.ID, chatID)
-	if ok {
-		download.cancel()
+	if !ok {
+		return "download_inactive"
 	}
-	return ok
+	// Complete the exact update behind this button before signalling the job.
+	// Late confirmations count media but can only write receipts for pending updates.
+	if r := download.receipt; r != nil {
+		if err := r.cancel(); err != nil {
+			log.Printf("Сохранить отмену загрузки %d: %v", r.id, err)
+			return "download_cancel_failed"
+		}
+	}
+	download.cancel()
+	return "download_cancel_requested"
 }
 
 func (a *app) answerCallback(ctx context.Context, callback *tgbotapi.CallbackQuery, text string) {
