@@ -112,7 +112,7 @@ func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, 
 			return
 		}
 		a.editRecognitionStatus(chatID, status, caption, markup)
-		a.downloadForActiveUser(userID, chatID, key, "mp3", "320", lang, nil)
+		a.downloadForActiveUser(userID, chatID, key, "mp3", "320", lang, nil, a.receiptFor(userID))
 		return
 	}
 	keys := make([]string, 0, len(candidates))

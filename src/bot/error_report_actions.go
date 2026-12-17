@@ -152,7 +152,8 @@ func (a *app) fixErrorReport(callback *tgbotapi.CallbackQuery, record errorRepor
 func (a *app) rerunErrorReport(userID, chatID int64, record errorReportRecord, lang string) {
 	format, quality, _ := strings.Cut(record.Format, " ")
 	message := &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: chatID}, From: &tgbotapi.User{ID: userID}}
-	a.openURL(message, firstNonEmpty(normalizeDetectedURL(record.URL), record.URL), lang, format, quality)
+	// This goroutine runs outside the dispatcher and owns no update receipt.
+	a.openURL(message, firstNonEmpty(normalizeDetectedURL(record.URL), record.URL), lang, format, quality, nil)
 }
 
 func (a *app) editErrorReportKeyboard(callback *tgbotapi.CallbackQuery, markup *tgbotapi.InlineKeyboardMarkup) {

@@ -193,7 +193,7 @@ func (a *app) resumeDelivery(u tg.Update, r *deliveryReceipt) (bool, error) {
 	if err != nil {
 		return true, err
 	}
-	a.startDownload(p.UserID, p.ChatID, key, r.Format, r.Quality, a.langOrDefault(p.UserID), nil)
+	a.startDownloadWithReceipt(p.UserID, p.ChatID, key, r.Format, r.Quality, a.langOrDefault(p.UserID), nil, r)
 	return true, nil
 }
 

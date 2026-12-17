@@ -263,7 +263,7 @@ func TestCachedYouTubeLinkSkipsProbeAndLookupQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	h.app.openURL(batchMessage(""), "https://music.youtube.com/watch?v="+id+"&si=one", "en", "", "")
+	h.app.openURL(batchMessage(""), "https://music.youtube.com/watch?v="+id+"&si=one", "en", "", "", nil)
 	calls := h.snapshot()
 	if h.count("sendAudio", calls) != 1 {
 		t.Fatalf("cache was not sent: %+v", calls)
@@ -295,7 +295,7 @@ func TestPreferredYouTubeUsesOneExtractionWithoutLookupSlot(t *testing.T) {
 	}
 	defer release()
 	releaseMarker(t, dir, "aaaaaaaaaaa")
-	h.app.openURL(batchMessage(""), "https://youtu.be/aaaaaaaaaaa", "en", "mp3", "best")
+	h.app.openURL(batchMessage(""), "https://youtu.be/aaaaaaaaaaa", "en", "mp3", "best", nil)
 	calls, err := os.ReadFile(filepath.Join(dir, "calls.log"))
 	if err != nil || string(calls) != "download:aaaaaaaaaaa\n" {
 		t.Fatalf("source calls=%q err=%v", calls, err)

@@ -651,7 +651,7 @@ func TestFingerprintDownloadHistoryResendsTheDeliveredFile(t *testing.T) {
 	rawURL := "https://youtu.be/bbbbbbbbbbb"
 	preview := mediaPreview{Extractor: "youtube", SourceID: "bbbbbbbbbbb", Title: "Song", Artist: "Artist", DurationSeconds: 180}
 	a.restoreURL("selection", pendingURL{UserID: 10, ChatID: 10, URL: rawURL, Preview: preview, ExpiresAt: time.Now().Add(time.Minute)})
-	a.downloadForActiveUser(10, 10, "selection", "mp3", "320", "en", nil)
+	a.downloadForActiveUser(10, 10, "selection", "mp3", "320", "en", nil, nil)
 	items, err := state.recentDownloads(ctx, 10, 1)
 	if err != nil || len(items) != 1 || items[0].CacheKey != entry.Key {
 		t.Fatalf("history = %+v, %v", items, err)
@@ -825,7 +825,7 @@ func testCacheQueueFull(t *testing.T, mode string, wantFallback int) {
 	defer release()
 	pending := pendingURL{URL: "https://youtu.be/bbbbbbbbbbb", UserID: 10, ChatID: 10, ExpiresAt: time.Now().Add(time.Minute)}
 	a.restoreURL(key, pending)
-	a.downloadForActiveUser(10, 10, key, "mp3", "320", "en", nil)
+	a.downloadForActiveUser(10, 10, key, "mp3", "320", "en", nil, nil)
 	if edits != 1 || sends != wantFallback || messages != 1+wantFallback {
 		t.Errorf("queue_full edits=%d fallback=%d total messages=%d; want 1 edit and %d fallback", edits, sends, messages, wantFallback)
 	}

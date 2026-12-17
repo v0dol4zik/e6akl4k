@@ -23,12 +23,12 @@ import (
 )
 
 func (a *app) handleIncomingURL(message *tgbotapi.Message, rawURL, lang string) {
-	a.openURL(message, rawURL, lang, "", "")
+	a.openURL(message, rawURL, lang, "", "", a.receiptFor(message.From.ID))
 }
 
 // openURL previews a link and offers the format keyboard, or starts a single track right away
 // with the given format (the error report buttons) or the user's default format.
-func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality string) {
+func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality string, receipt *deliveryReceipt) {
 	operation := newMediaOperation("single")
 	status := a.sendText(message.Chat.ID, locale.Text("analyzing", lang), "HTML", nil)
 	ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
@@ -101,7 +101,7 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 		}
 		if ready {
 			a.deleteStatusMessage(status)
-			a.startDownload(message.From.ID, message.Chat.ID, key, format, quality, lang, nil)
+			a.startDownloadWithReceipt(message.From.ID, message.Chat.ID, key, format, quality, lang, nil, receipt)
 			return
 		}
 	}

@@ -50,7 +50,7 @@ func TestSingleYouTubeFormatChoiceAvoidsDuplicateExtraction(t *testing.T) {
 			}
 			t.Cleanup(func() { makeResolverClient = previous })
 			rawURL := "https://music.youtube.com/watch?v=aaaaaaaaaaa&si=share"
-			h.app.openURL(batchMessage(rawURL), rawURL, "en", "", "")
+			h.app.openURL(batchMessage(rawURL), rawURL, "en", "", "", nil)
 			key := h.pendingKey(t)
 			pending, ok := h.app.getURL(key, 10, 10)
 			quick := !tc.disabled && !tc.unavailable

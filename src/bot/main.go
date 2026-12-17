@@ -532,10 +532,14 @@ func (a *app) handleDownload(callback *tgbotapi.CallbackQuery) {
 	a.startDownload(callback.From.ID, chatID, urlKey, format, quality, lang, callback)
 }
 
-// startDownload runs the download flow for a stored pending URL. When callback is nil
-// (a default format was applied without a button press) status updates go to a fresh
-// message instead of editing the callback message.
+// startDownload is for synchronous handlers in the owner's dispatcher lane.
+// Background jobs must use startDownloadWithReceipt with their own receipt or nil.
 func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang string, callback *tgbotapi.CallbackQuery) {
+	a.startDownloadWithReceipt(userID, chatID, urlKey, format, quality, lang, callback, a.receiptFor(userID))
+}
+
+// A nil callback sends status to a new message, independently of receipt ownership.
+func (a *app) startDownloadWithReceipt(userID, chatID int64, urlKey, format, quality, lang string, callback *tgbotapi.CallbackQuery, receipt *deliveryReceipt) {
 	if !validDownloadOption(format, quality) {
 		return
 	}
@@ -565,12 +569,12 @@ func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang 
 		return
 	}
 	defer a.finishUserDownload(userID)
-	a.downloadForActiveUser(userID, chatID, urlKey, format, quality, lang, callback)
+	a.downloadForActiveUser(userID, chatID, urlKey, format, quality, lang, callback, receipt)
 }
 
 // downloadForActiveUser keeps the per-user slot held when recognition proceeds straight to
 // downloading. The caller must have acquired it with beginUserDownload.
-func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, quality, lang string, callback *tgbotapi.CallbackQuery) {
+func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, quality, lang string, callback *tgbotapi.CallbackQuery, receipt *deliveryReceipt) {
 	showStatus := func(text, parseMode string, markup *tgbotapi.InlineKeyboardMarkup) *tgbotapi.Message {
 		if callback != nil {
 			return a.safeEdit(callback, text, parseMode, markup)
@@ -609,7 +613,6 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		return
 	}
 	parent := a.ctx
-	receipt := a.receiptFor(userID)
 	if receipt != nil {
 		receipt.Pending, receipt.Format, receipt.Quality = pending, format, quality
 		receipt.Pending.Recognition = nil
