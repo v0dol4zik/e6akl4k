@@ -25,6 +25,7 @@ const (
 var youtubeIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 
 type inlineCandidate struct {
+	deferredVK bool         // sign-in required: check access before looking up any file_id
 	selections map[int]bool // ready choices observed during this candidate’s lifetime
 	readyAudio bool         // result type at query time; cache contents can change before selection
 	URL        string

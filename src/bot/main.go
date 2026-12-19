@@ -54,7 +54,7 @@ const (
 )
 
 var (
-	urlPattern                 = regexp.MustCompile(`(?i)(https?://)?([\w-]+\.)*(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|music\.apple\.com|deezer\.com|tidal\.com|bandcamp\.com|vk\.com|vk\.ru|ok\.ru|music\.yandex\.|mixcloud\.com|audiomack\.com|newgrounds\.com)[\w/\-?=&%.#+@!~:]*`)
+	urlPattern                 = regexp.MustCompile(`(?i)(https?://)?([\w-]+\.)*(youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|music\.apple\.com|deezer\.com|tidal\.com|bandcamp\.com|vk\.com|vk\.ru|vkvideo\.ru|ok\.ru|music\.yandex\.|mixcloud\.com|audiomack\.com|newgrounds\.com)[\w/\-?=&%.#+@!~:]*`)
 	newgroundsAudioPathPattern = regexp.MustCompile(`^/audio/listen/([0-9]+)/?$`)
 	unsafeName                 = regexp.MustCompile(`[<>:"/\\|?*]`)
 )
@@ -787,7 +787,9 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 				finishCacheStatus("queue_full", formatKeyboard(urlKey, lang))
 			case cacheErr != nil:
 				key := "cache_prepare_failed"
-				if errors.Is(cacheErr, errCacheDelivery) {
+				if code, ok := cacheErr.(vkVideoError); ok {
+					key = string(code)
+				} else if errors.Is(cacheErr, errCacheDelivery) {
 					key = "cache_delivery_unconfirmed"
 				}
 				historyError = cacheErr.Error()
@@ -933,7 +935,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		a.checkDownloadCookieFailure(reason, sourceHost(url))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: userID, URL: url, Format: format + " " + quality, Error: reason})
 		historyError = reason
-		a.sendText(chatID, locale.Text("nothing_downloaded", lang, "error", reason), "", nil)
+		a.sendText(chatID, locale.Text("nothing_downloaded", lang, "error", localizedMediaError(reason, lang)), "", nil)
 		a.offerLighterFormats(chatID, userID, oversized, format, quality, pending.Delivery, lang, nil)
 		return
 	}
@@ -1471,7 +1473,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 		}
 		if result.Error != "" {
 			failures.add(i+1, result.Error)
-			a.sendText(chatID, locale.Text("send_error", lang, "idx", idx, "total", total, "error", html.EscapeString(result.Error)), "HTML", nil)
+			a.sendText(chatID, locale.Text("send_error", lang, "idx", idx, "total", total, "error", html.EscapeString(localizedMediaError(result.Error, lang))), "HTML", nil)
 			continue
 		}
 		info, err := os.Stat(result.FilePath)

@@ -127,6 +127,9 @@ func (a *app) inlineLookup(ctx context.Context, text, directURL string) ([]inlin
 		return nil, "inline_hint_link"
 	}
 	if !errors.Is(err, context.Canceled) {
+		if vkVideoID(directURL) != "" {
+			text = safeTraceURL(directURL)
+		}
 		log.Printf("Inline-поиск %q: %v", text, err)
 	}
 	return nil, "inline_hint_error"
@@ -161,7 +164,16 @@ func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inline
 		// An age-restricted or embed-disabled video has no oEmbed; the probe may still read it.
 		rawURL = candidate.URL
 	}
+	vkID := vkVideoID(rawURL)
+	if vkID != "" {
+		ctx = context.WithValue(ctx, vkVideoGuestOnlyKey{}, true)
+	}
 	preview, err := a.downloader.preview(ctx, rawURL)
+	if vkID != "" && errors.Is(err, vkVideoLogin) {
+		// Leave CacheKey empty: neither query nor chosen-result handling may
+		// deliver a previous file_id until VK confirms the current permissions.
+		return []inlineCandidate{{URL: rawURL, Title: "VK · " + vkID, deferredVK: true}}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -302,6 +314,21 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, upda
 	a.downloadInline(ctx, userID, messageID, candidate, lang)
 }
 
+func (a *app) chosenVKVideoPreview(ctx context.Context, rawURL string) (mediaPreview, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	_, release, err := a.lookups.Acquire(ctx)
+	if err != nil {
+		return mediaPreview{}, err
+	}
+	defer release()
+	preview, err := a.downloader.preview(ctx, rawURL)
+	if err == nil && (preview.SourceID != vkVideoID(rawURL) || preview.IsPlaylist) {
+		return mediaPreview{}, vkVideoUnavailable
+	}
+	return preview, err
+}
+
 // downloadInline caches a chosen track through the cache channel and turns its loading message
 // into the audio. The cancel callback only signals the job and never overwrites a delivered track.
 func (a *app) downloadInline(ctx context.Context, userID int64, messageID string, candidate inlineCandidate, lang string) {
@@ -310,7 +337,14 @@ func (a *app) downloadInline(ctx context.Context, userID int64, messageID string
 		Title: candidate.Title, Artist: candidate.Artist, Thumbnail: candidate.Thumbnail,
 		Duration: candidate.Duration, DurationSeconds: inlineDurationSeconds(candidate.Duration), TrackCount: 1,
 	}}
-	entry, err := a.ensureCachedAudio(ctx, pending, inlineFormat, inlineQuality, nil)
+	var entry cachedAudio
+	var err error
+	if candidate.deferredVK {
+		pending.Preview, err = a.chosenVKVideoPreview(ctx, candidate.URL)
+	}
+	if err == nil {
+		entry, err = a.ensureCachedAudio(ctx, pending, inlineFormat, inlineQuality, nil)
+	}
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -338,7 +372,7 @@ func (a *app) downloadInline(ctx context.Context, userID int64, messageID string
 	default:
 		a.reportDownloadFailure(err.Error(), sourceHost(candidate.URL))
 		a.reportError(errorReport{Stage: "inline", UserID: userID, URL: candidate.URL, Format: "mp3 320", Error: err.Error()})
-		a.editInlineText(messageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(err.Error())), candidate))
+		a.editInlineText(messageID, inlineMessageText(locale.Text("inline_error", lang, "error", html.EscapeString(localizedMediaError(err.Error(), lang))), candidate))
 		return
 	}
 	if entry.Key != candidate.CacheKey && candidate.CacheKey != "" {

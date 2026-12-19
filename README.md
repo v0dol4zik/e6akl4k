@@ -18,7 +18,7 @@
 
 `e6akl4k` is a self-hosted Telegram bot for finding and downloading music. It can search for tracks by name: for example, send `Lunar Abyss - Lchavasse` and the bot will show the results it found on YouTube - pick the right one, choose the download quality, and receive the finished track file.
 
-The bot downloads tracks directly from supported sources, including Newgrounds and Yandex Music. Yandex Music requires a valid session. The bot uses Spotify, Apple Music, Deezer, and Tidal links to search for matching tracks on YouTube.
+The bot downloads tracks directly from supported sources, including Newgrounds and Yandex Music. Yandex Music requires a valid session. Public VK videos and clips work without cookies. If VK requires sign-in, the bot can use the [VK Music session](docs/deployment.md#vk-video-and-clips) when downloading and sharing are allowed. The bot uses Spotify, Apple Music, Deezer, and Tidal links to search for matching tracks on YouTube.
 
 The bot supports albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, and tracklist and cover export. Last.fm lists are available when the operator configures a working [API key](docs/configuration.md).
 
@@ -56,7 +56,7 @@ git pull --ff-only origin main
 
 `e6akl4k` - self-hosted Telegram-бот для поиска и скачивания музыки. Бот умеет искать треки по запросу, например: `Lunar Abyss - Lchavasse` бот выдаст результаты которые он нашел на Youtube и из них можно выбрать один - выбрать качество скачивания - и затем получить файл трека
 
-Бот скачивает треки напрямую с поддерживаемых сервисов, включая Newgrounds и Яндекс Музыку. Для Яндекс Музыки нужна действующая сессия. По ссылкам Spotify, Apple Music, Deezer и Tidal бот ищет подходящие треки на YouTube.
+Бот скачивает треки напрямую с поддерживаемых сервисов, включая Newgrounds и Яндекс Музыку. Для Яндекс Музыки нужна действующая сессия. Открытые видео и клипы VK работают без cookies. Если VK требует входа, бот может использовать [сессию VK Музыки](docs/deployment.md#vk-video-and-clips), когда разрешены скачивание и репост. По ссылкам Spotify, Apple Music, Deezer и Tidal бот ищет подходящие треки на YouTube.
 
 Бот поддерживает альбомы, плейлисты, inline-поиск, MP3, FLAC, M4A, OGG, историю загрузок, кэш Telegram, экспорт треклистов и обложек. Списки Last.fm доступны, если администратор настроил рабочий [ключ API](docs/configuration.md).
 

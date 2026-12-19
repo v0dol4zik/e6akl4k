@@ -1,4 +1,4 @@
-"""VK Music web session adapter for the pinned yt-dlp runtime.
+"""VK Music and VK Video web session adapters for the pinned yt-dlp runtime.
 
 The mobile page issues a web token for web.api.vk.ru, not api.vk.ru.
 Tokens and playable URLs stay inside this extraction process.
@@ -6,7 +6,7 @@ Tokens and playable URLs stay inside this extraction process.
 
 import hashlib
 import re
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 from yt_dlp.extractor.common import InfoExtractor
 from yt_dlp.utils import ExtractorError, clean_html, int_or_none, js_to_json, urlencode_postdata
@@ -306,3 +306,81 @@ class VKMusicPlaylistIE(_VKMusicBaseIE):
             if offset >= count:
                 break
         return self.playlist_result(entries, media_id, title)
+
+
+class VKSessionVideoIE(_VKMusicBaseIE):
+    """Signed-in fallback for a direct video/clip that VK explicitly gated at login."""
+
+    IE_NAME = 'vk_video'
+    # Go supplies only a numeric identity. No `list`, access key or user-provided
+    # host ever enters an authenticated request, even for a shared clip URL.
+    _VALID_URL = r'https://vk\.ru/video(?P<id>-?[1-9][0-9]{0,18}_[1-9][0-9]{0,18})\Z'
+    _VIDEO_DOMAINS = ('okcdn.ru', 'vkuserlive.net', 'vkuser.net', 'userapi.com')
+
+    @staticmethod
+    def _fail(code):
+        raise ExtractorError(f'vk_video:{code}', expected=True)
+
+    def _check_audio_urls(self, fmt):
+        # DASH can override the manifest origin per representation or fragment.
+        if not self._safe_url(fmt.get('url'), self._VIDEO_DOMAINS):
+            self._fail('unsafe_url')
+        base = fmt.get('fragment_base_url')
+        for fragment in fmt.get('fragments') or ():
+            target = fragment.get('url')
+            if not target:
+                if not self._safe_url(base, self._VIDEO_DOMAINS) or not fragment.get('path'):
+                    self._fail('unsafe_url')
+                target = urljoin(base, fragment['path'])
+            if not self._safe_url(target, self._VIDEO_DOMAINS):
+                self._fail('unsafe_url')
+
+    def _real_extract(self, url):
+        video_id = self._match_id(url)
+        self._bootstrap(video_id)
+        response = self._api('video.get', video_id, {'videos': video_id, 'extended': 1})
+        items = response.get('items') if isinstance(response, dict) else None
+        if not isinstance(items, list):
+            self._fail('protocol')
+        video = items[0] if len(items) == 1 else None
+        if not isinstance(video, dict) or f"{video.get('owner_id')}_{video.get('id')}" != video_id:
+            self._fail('unavailable')
+        if video.get('is_deleted') or video.get('deleted'):
+            self._fail('deleted')
+        # Being able to play something as the operator does not authorize the
+        # bot to share it. Require affirmative download AND repost permissions.
+        download = video.get('download')
+        if (video.get('is_private') or video.get('access_key') or video.get('is_hidden')
+                or video.get('privacy_view', 'all') != 'all' or video.get('is_closed')
+                or video.get('can_view', 1) != 1 or video.get('can_download') in (0, '0', 'false')
+                or video.get('can_repost') != 1 or not isinstance(download, dict)
+                or download.get('can_download_to_device') is not True):
+            self._fail('private')
+        duration = int_or_none(video.get('duration'))
+        if not duration or duration < 1 or video.get('live') or video.get('type') not in ('video', 'short_video'):
+            self._fail('unavailable')
+        files = video.get('files')
+        if not isinstance(files, dict):
+            self._fail('unavailable')
+        formats = []
+        for name in ('dash_sep', 'dash_webm'):
+            manifest = self._safe_url(files.get(name), self._VIDEO_DOMAINS)
+            if not manifest:
+                continue
+            for fmt in self._extract_mpd_formats(manifest, video_id, fatal=False):
+                if fmt.get('vcodec') != 'none' or fmt.get('has_drm'):
+                    continue
+                self._check_audio_urls(fmt)
+                formats.append(fmt)
+            if formats:
+                break
+        if not formats:
+            self._fail('unavailable')
+        title = (clean_html(video.get('title') or video.get('description') or '') or '').strip() or f'VK {video_id}'
+        return {
+            'id': video_id,
+            'title': title.splitlines()[0][:160],
+            'duration': duration,
+            'formats': formats,
+            'webpage_url': url,
+        }

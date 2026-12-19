@@ -258,6 +258,12 @@ sudo install -o 10001 -g 10001 -m 0600 "$HOME/vk-cookies.txt" ./vk-cookies.txt
 
 The file must exist next to `docker-compose.yml`; an empty `vk-cookies.txt` disables VK Music links, and the bot answers them with a message that the administrator needs to connect a VK session. Only cookies for VK origins are used, even if the export contains other sites; each `yt-dlp` operation works with an isolated temporary copy. VK issues the session cookie (`remixsts`) with a short client-side lifetime, so the browser export date can already be in the past — the server keeps accepting it while the server-side session is alive. The session is also bound to the login IP region: export it from a browser whose traffic exits through the same network as the bot, for example an SSH SOCKS tunnel through the server (`ssh -D 1080 -N <server>` with a separate browser profile). When the bot starts reporting that a VK session is required, export fresh cookies and replace the mounted file; `deploy.sh` never overwrites it.
 
+### VK Video and Clips
+
+Direct `/clip<owner>_<id>` and `/video<owner>_<id>` links on `vk.ru`, `vk.com` and `vkvideo.ru` use the guest extractor first. When VK explicitly requires sign-in, the bot retries using the VK Music session and optional `VK_PROXY`. No extra cookie file is needed. Use a dedicated account. The retry passes only the numeric video identity to `video.get`, not share keys, and requires VK to permit both download to device and reposting. Private, live, DRM-only and unsupported videos do not get an authenticated audio download.
+
+For sign-in-only links, inline mode shows a temporary result by ID. Selecting it triggers the full access check before any cached audio can be sent. A missing or invalid session is reported separately from a private or deleted video.
+
 ## Operations
 
 ```bash

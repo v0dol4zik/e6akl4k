@@ -1,4 +1,4 @@
-"""Offline checks of the VK Music extractor's bootstrap retry logic (no network).
+"""Offline checks of VK session bootstrap and video permissions (no network).
 
 Runs with a stub ``yt_dlp`` package so the adapter can be imported outside the release image.
 """
@@ -6,6 +6,7 @@ import ast
 import json
 import importlib.util
 import sys
+import re
 import types
 from pathlib import Path
 
@@ -109,4 +110,69 @@ for name, pages, want, want_calls in cases:
     failures += not ok
     print(("PASS" if ok else "FAIL"), name, "->", outcome, f"requests={calls}", f"api={api}")
 print("attempts setting:", module._VKMusicBaseIE._BOOTSTRAP_ATTEMPTS)
+
+# Direct VK video fallback uses the same authenticated session as VK Music.
+# Exercise the real plugin without loading any cookie files or contacting VK.
+VIDEO_URL = "https://vk.ru/video-12_34"
+MPD = "https://media.okcdn.ru/path/stream.mpd"
+AUDIO = {"url": MPD, "vcodec": "none", "fragment_base_url": MPD,
+         "fragments": [{"path": "0.m4a"}, {"url": "https://a.okcdn.ru/1.m4a"}]}
+VIDEO = {"owner_id": -12, "id": 34, "type": "short_video", "duration": 37,
+         "description": "Clip title\nnot the title", "download": {"can_download_to_device": True},
+         "can_repost": 1, "files": {"dash_sep": MPD}}
+
+
+def check_video(overrides, audio=AUDIO, api_error=None):
+    instance = module.VKSessionVideoIE()
+    instance._match_id = lambda url: re.fullmatch(instance._VALID_URL, url)["id"]
+    instance._get_cookies = lambda origin: [object()]
+    instance._set_cookie = lambda *args: None
+    instance._download_webpage = lambda *args, **kwargs: GOOD
+    manifests = []
+
+    def api(url, video_id, data, **kwargs):
+        assert url == "https://web.api.vk.ru/method/video.get"
+        assert video_id == "-12_34" and data.startswith(b"videos=-12_34&extended=1&")
+        if api_error:
+            return {"error": {"error_code": api_error}}
+        return {"response": {"items": [dict(VIDEO, **overrides)]}}
+
+    def parse_manifest(url, video_id, fatal=True):
+        assert url == MPD and video_id == "-12_34"
+        manifests.append(url)
+        return [dict(AUDIO, vcodec="avc1"), dict(AUDIO, has_drm=True), audio]
+
+    instance._download_json = api
+    instance._extract_mpd_formats = parse_manifest
+    try:
+        info = instance._real_extract(VIDEO_URL)
+    except ExtractorError as error:
+        return str(error), len(manifests)
+    assert info["formats"] == [AUDIO] and info["id"] == "-12_34"
+    assert info["title"] == "Clip title" and info["duration"] == 37
+    assert info["webpage_url"] == VIDEO_URL and not info.get("artist")
+    return "ok", len(manifests)
+
+
+assert not re.fullmatch(module.VKSessionVideoIE._VALID_URL, VIDEO_URL + "?list=secret")
+assert check_video({}) == ("ok", 1)
+assert check_video({"type": "video"}) == ("ok", 1)
+assert check_video({"id": 35}) == ("vk_video:unavailable", 0)
+assert check_video({"deleted": 1}) == ("vk_video:deleted", 0)
+assert check_video({"files": {"dash_sep": "https://okcdn.ru.invalid/a"}}) == ("vk_video:unavailable", 0)
+assert check_video({}, api_error=5) == ("vk_video:session", 0)
+assert check_video({}, api_error=15) == ("vk_video:unavailable", 0)
+for denied in (
+        {"is_private": True}, {"is_hidden": 1}, {"can_view": 0}, {"access_key": "key"},
+        {"can_repost": 0}, {"privacy_view": "friends"}, {"download": None},
+        {"download": {"can_download_for_offline_view": True}}, {"can_download": 0},
+        {"download": {"can_download_to_device": False}}):
+    assert check_video(denied) == ("vk_video:private", 0), denied
+for unsafe in (
+        {"url": "https://foreign.invalid/stream"}, {"fragment_base_url": "http://media.okcdn.ru"},
+        {"fragments": [{"path": "//foreign.invalid/fragment"}]},
+        {"fragments": [{"url": "https://foreign.invalid/fragment"}]}):
+    assert check_video({}, dict(AUDIO, **unsafe)) == ("vk_video:unsafe_url", 1)
+assert check_video({}, dict(AUDIO, has_drm=True)) == ("vk_video:unavailable", 1)
+print("PASS VK video identity, permissions, session errors and audio-only DASH")
 sys.exit(1 if failures else 0)

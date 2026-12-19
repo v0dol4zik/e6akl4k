@@ -366,6 +366,12 @@ func normalizeDetectedURL(rawURL string) string {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "vkvideo.ru" || host == "m.vkvideo.ru" {
+		if vkVideoID(rawURL) == "" {
+			return ""
+		}
+		return rawURL
+	}
 	if vkMusicHost(host) {
 		if parsed.Host != parsed.Hostname() {
 			return ""
@@ -407,7 +413,7 @@ func youtubeSampleID(parsed *url.URL) string {
 
 func allowedHost(host string) bool {
 	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	if host == "newgrounds.com" || host == "www.newgrounds.com" {
+	if host == "newgrounds.com" || host == "www.newgrounds.com" || host == "vkvideo.ru" || host == "m.vkvideo.ru" {
 		return true
 	}
 	for _, domain := range []string{"youtube.com", "youtu.be", "spotify.com", "soundcloud.com", "music.apple.com", "deezer.com", "tidal.com", "bandcamp.com", "vk.com", "vk.ru", "ok.ru", "mixcloud.com", "audiomack.com"} {
@@ -470,7 +476,7 @@ func sourceDisplayName(raw string) string {
 		return "Bandcamp"
 	case host == "newgrounds.com" || strings.HasSuffix(host, ".newgrounds.com"):
 		return "Newgrounds"
-	case host == "vk.ru" || host == "vk.com" || strings.HasSuffix(host, ".vk.ru") || strings.HasSuffix(host, ".vk.com"):
+	case host == "vkvideo.ru" || host == "m.vkvideo.ru" || host == "vk.ru" || host == "vk.com" || strings.HasSuffix(host, ".vk.ru") || strings.HasSuffix(host, ".vk.com"):
 		return "VK"
 	case host == "mixcloud.com" || strings.HasSuffix(host, ".mixcloud.com"):
 		return "Mixcloud"
