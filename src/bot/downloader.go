@@ -375,6 +375,9 @@ func (d *downloader) preview(ctx context.Context, url string) (mediaPreview, err
 		if ctx.Err() != nil {
 			return mediaPreview{}, ctx.Err()
 		}
+		if _, ok := err.(vkVideoError); ok {
+			return mediaPreview{}, err
+		}
 		return mediaPreview{}, errors.New(humanizeError(firstNonEmpty(stderr, err.Error())))
 	}
 	preview := mediaPreview{URL: url}
@@ -456,6 +459,10 @@ func previewCanSkipProbe(rawURL string, preview mediaPreview) bool {
 	if info.Type == "playlist" || len(info.Entries) > 0 || !(info.Duration > 0) ||
 		info.IsLive || (info.LiveStatus != "" && info.LiveStatus != "not_live" && info.LiveStatus != "was_live") {
 		return false
+	}
+	if id := vkVideoID(rawURL); id != "" {
+		return rawURL == preview.URL && info.ID == id && preview.SourceID == id &&
+			info.Extractor == preview.Extractor && (info.Extractor == "vk" || info.Extractor == "vk_video")
 	}
 	if id := yandexSingleTrackID(rawURL); id != "" {
 		extractor := firstNonEmpty(info.Extractor, info.ExtractorKey)
@@ -792,7 +799,10 @@ func (d *downloader) probe(ctx context.Context, url string, extra ...string) (*m
 			}
 			return nil, stderr, err
 		}
-		if err == nil {
+		if info.Extractor == "vk_video" {
+			// Neither the signed CDN URL nor the raw cookie-bearing dump belongs in a preview.
+			info.URL = ""
+		} else if err == nil {
 			d.maybeCacheProbeJSON(url, &info, stdout, fallback)
 		}
 		return &info, stderr, err
@@ -929,6 +939,11 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 }
 
 func (d *downloader) runWithProgress(ctx context.Context, args []string, manifest string, progress downloadProgress, total int) ([]byte, string, error) {
+	if id := vkVideoArgsID(args); id != "" {
+		return d.runVKVideo(ctx, args, id, func(attempt []string) ([]byte, string, error) {
+			return d.runWithProgressOnce(ctx, attempt, manifest, progress, total)
+		})
+	}
 	release, err := d.acquireVKMusic(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -1166,8 +1181,8 @@ func (d *downloader) runWithProgressOnce(writeCtx context.Context, args []string
 	if vkRoute.rawURL != "" {
 		classifyArgs = []string{"--", vkRoute.rawURL}
 	}
-	message, err := vkMusicProcessError(classifyArgs, stderr.String(), err)
-	if err != nil {
+	message, err := vkProcessError(classifyArgs, stderr.String(), err)
+	if err != nil && !errors.Is(err, vkVideoLogin) {
 		if yandexMusicHost(events.source) {
 			log.Printf("yt-dlp: ошибка загрузки Яндекс Музыки (%T)", err)
 		} else {
@@ -1252,6 +1267,11 @@ func argsHaveYouTubeTarget(args []string) bool {
 }
 
 func (d *downloader) run(ctx context.Context, args ...string) ([]byte, string, error) {
+	if id := vkVideoArgsID(args); id != "" {
+		return d.runVKVideo(ctx, args, id, func(attempt []string) ([]byte, string, error) {
+			return d.runOnce(ctx, attempt)
+		})
+	}
 	release, err := d.acquireVKMusic(ctx, args)
 	if err != nil {
 		return nil, "", err
@@ -1329,8 +1349,8 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 	if diskErr := diskCommandError(ctx, err, stderr.String()); diskErr != nil {
 		return nil, "", diskErr
 	}
-	message, err := vkMusicProcessError(args, stderr.String(), err)
-	if err != nil && logFailure {
+	message, err := vkProcessError(args, stderr.String(), err)
+	if err != nil && logFailure && !errors.Is(err, vkVideoLogin) {
 		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 	}
 	if stdout.limit != 0 && stdout.buf.Len() > maxMetadata {

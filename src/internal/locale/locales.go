@@ -174,7 +174,31 @@ var texts = map[string]map[string]string{
 	"admin_role_user":       {"ru": "пользователь", "en": "user"},
 	"admin_user_line":       {"ru": "роль: {role}\nизвестен боту: {known}\nязык: {lang}\nзагрузок: {downloads}", "en": "role: {role}\nknown to bot: {known}\nlanguage: {lang}\ndownloads: {downloads}"},
 
-	"internal_id_error":    {"ru": "не удалось создать идентификатор загрузки", "en": "failed to create a download identifier"},
+	"internal_id_error": {"ru": "не удалось создать идентификатор загрузки", "en": "failed to create a download identifier"},
+	"vk_video_login": {
+		"ru": "для этого видео нужен вход в VK.",
+		"en": "this video requires signing in to VK.",
+	},
+	"vk_video_session": {
+		"ru": "для этого видео нужен вход в VK. администратору нужно проверить сессию VK.",
+		"en": "this video requires signing in to VK. the bot administrator needs to check the VK session.",
+	},
+	"vk_video_private": {
+		"ru": "видео в VK закрыто или автор не разрешил его скачивать и пересылать.",
+		"en": "this VK video is private or the owner has restricted downloading or sharing.",
+	},
+	"vk_video_deleted": {
+		"ru": "это видео удалено из VK или больше не существует.",
+		"en": "this VK video was deleted or no longer exists.",
+	},
+	"vk_video_unavailable": {
+		"ru": "аудио этого видео недоступно в VK.",
+		"en": "audio from this VK video is unavailable.",
+	},
+	"vk_video_failed": {
+		"ru": "не удалось получить аудио из VK. попробуй позже.",
+		"en": "could not retrieve audio from VK. please try again later.",
+	},
 	"preview_error":        {"ru": "не удалось прочитать ссылку: {error}", "en": "failed to inspect the link: {error}"},
 	"preview_tracks":       {"ru": "треков: <b>{count}</b>", "en": "tracks: <b>{count}</b>"},
 	"preview_sizes":        {"ru": "примерно: MP3 128 — {size128}, MP3 320 — {size320}", "en": "estimate: MP3 128 — {size128}, MP3 320 — {size320}"},

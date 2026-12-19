@@ -52,6 +52,9 @@ func (t *downloadTrace) text() string {
 }
 
 func safeTraceURL(raw string) string {
+	if vkVideoID(raw) != "" {
+		return strings.SplitN(strings.SplitN(raw, "?", 2)[0], "#", 2)[0]
+	}
 	if target, ok := parseVKMusicURL(raw); ok {
 		target.AccessKey = ""
 		return target.canonicalURL()

@@ -6,6 +6,10 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ## [Unreleased]
 
+### Fixed
+
+- Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.
+
 ## [v2026.12.14] - 2026-12-14
 
 ### Before upgrading from v2026.08.14

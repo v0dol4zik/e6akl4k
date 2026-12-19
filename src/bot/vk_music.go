@@ -182,6 +182,10 @@ func (d *downloader) isolatedCookiesForArgs(args []string) (string, func(), erro
 		}
 		return d.isolatedCookieFile()
 	}
+	return d.vkSessionCookies()
+}
+
+func (d *downloader) vkSessionCookies() (string, func(), error) {
 	path := d.vkCookiesFile
 	if path == "" {
 		path = filepath.Join(filepath.Dir(d.downloadDir), "vk-cookies.txt")
@@ -230,6 +234,10 @@ func (d *downloader) vkMusicExtractorArgs(args []string) ([]string, func(), erro
 	if !ok {
 		return args, func() {}, nil
 	}
+	return d.vkSessionExtractorArgs(args, !target.Playlist)
+}
+
+func (d *downloader) vkSessionExtractorArgs(args []string, singleTrack bool) ([]string, func(), error) {
 	dir, err := os.MkdirTemp(d.downloadDir, ".vk-music-extractor-*")
 	if err != nil {
 		return nil, func() {}, err
@@ -245,7 +253,7 @@ func (d *downloader) vkMusicExtractorArgs(args []string) ([]string, func(), erro
 		return nil, func() {}, err
 	}
 	pause := "2"
-	if !target.Playlist && d.vkSingleSleepMS >= 500 && d.vkSingleSleepMS <= 2000 {
+	if singleTrack && d.vkSingleSleepMS >= 500 && d.vkSingleSleepMS <= 2000 {
 		pause = strconv.FormatFloat(float64(d.vkSingleSleepMS)/1000, 'f', -1, 64)
 	}
 	options := []string{"--plugin-dirs", dir, "--sleep-requests", pause, "--concurrent-fragments", "1"}
@@ -270,6 +278,13 @@ func (d *downloader) acquireVKMusic(ctx context.Context, args []string) (func(),
 		return d.vkGate.acquire(ctx)
 	}
 	return func() {}, nil
+}
+
+func vkProcessError(args []string, stderr string, err error) (string, error) {
+	if vkVideoArgsID(args) != "" {
+		return vkVideoProcessError(stderr, err)
+	}
+	return vkMusicProcessError(args, stderr, err)
 }
 
 // Subprocess errors can contain cookie rows or signed media URLs. Classify VK

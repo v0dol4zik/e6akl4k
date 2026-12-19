@@ -131,7 +131,7 @@ func previewErrorText(rawURL string, err error, lang string) string {
 	case errors.Is(err, errGenericLinkPage):
 		return locale.Text("link_generic_page", lang, "service", musicServiceName(rawURL, lang))
 	}
-	return locale.Text("preview_error", lang, "error", html.EscapeString(err.Error()))
+	return locale.Text("preview_error", lang, "error", html.EscapeString(localizedMediaError(err.Error(), lang)))
 }
 
 // presentMusicCollection answers a playlist, album or artist link of a metadata-only service.
@@ -515,6 +515,9 @@ func (a *app) tryCachedDownload(ctx context.Context, chatID int64, pending pendi
 		}
 		a.checkDownloadCookieFailure(err.Error(), sourceHost(pending.URL))
 		a.reportError(errorReport{Stage: "download", ChatID: chatID, UserID: pending.UserID, URL: pending.URL, Format: format + " " + quality, Error: err.Error()})
+		if code := vkVideoErrorCode(err.Error()); code != "" {
+			return true, nil, false, code
+		}
 		return true, nil, false, errCachePrepare
 	}
 	started := time.Now()
@@ -794,7 +797,7 @@ func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang
 		preview, previewErr := inspected[index].preview, inspected[index].err
 		if previewErr != nil {
 			a.reportError(errorReport{Stage: "batch_preview", ChatID: chatID, UserID: userID, URL: rawURL, Error: previewErr.Error()})
-			failed = append(failed, locale.Text("batch_link_failed", lang, "url", html.EscapeString(rawURL), "error", html.EscapeString(previewErr.Error())))
+			failed = append(failed, locale.Text("batch_link_failed", lang, "url", html.EscapeString(rawURL), "error", html.EscapeString(localizedMediaError(previewErr.Error(), lang))))
 			continue
 		}
 		if preview.IsPlaylist {

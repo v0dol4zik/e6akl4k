@@ -218,6 +218,7 @@ func errorReportFingerprint(message string) string {
 
 // expectedErrorMarkers identify failures caused by the content itself rather than the bot.
 var expectedErrorMarkers = []string{
+	strings.ToLower(vkVideoPrivate.Error()), strings.ToLower(vkVideoDeleted.Error()), strings.ToLower(vkVideoUnavailable.Error()),
 	"video unavailable", "видео недоступно", "this video is not available", "content isn't available",
 	"private video", "видео приватное",
 	"drm protected", "защищён drm",
@@ -320,6 +321,9 @@ func (a *app) reportError(report errorReport) {
 	redacted := strings.ToValidUTF8(redactTraceText(report.Error), "")
 	source := ""
 	if report.URL != "" {
+		if vkVideoID(report.URL) != "" {
+			report.URL = safeTraceURL(report.URL)
+		}
 		source = sourceHost(report.URL)
 	}
 	log.Printf("error_report id=%s stage=%s class=%s source=%s user_id=%d chat_id=%d format=%q: %s",
