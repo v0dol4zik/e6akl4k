@@ -207,10 +207,10 @@ func TestSpeedConfigurationIsBounded(t *testing.T) {
 		t.Setenv(key, "")
 	}
 	cfg, err := settings.Load()
-	if err != nil || cfg.BatchDownloadWorkers != 2 || cfg.BatchStreamResults || !cfg.YouTubeSingleExtract {
+	if err != nil || cfg.BatchDownloadWorkers != 3 || cfg.BatchStreamResults || !cfg.YouTubeSingleExtract {
 		t.Fatalf("defaults: workers=%d stream=%t direct=%t err=%v", cfg.BatchDownloadWorkers, cfg.BatchStreamResults, cfg.YouTubeSingleExtract, err)
 	}
-	for _, value := range []string{"0", "3", "many"} {
+	for _, value := range []string{"0", "4", "many"} {
 		t.Setenv("BATCH_DOWNLOAD_WORKERS", value)
 		if _, err := settings.Load(); err == nil {
 			t.Fatalf("accepted workers %s", value)

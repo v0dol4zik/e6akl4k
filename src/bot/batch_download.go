@@ -41,19 +41,7 @@ func (a *app) downloadConcurrent(ctx context.Context, items []pendingURL, format
 	close(jobs)
 	var admission trackAdmission
 	run := func(i int) {
-		item := unique[i]
-		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
-			prepared[i].results = []downloadResult{result}
-			return
-		}
-		prepared[i].results, prepared[i].err = a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
-			slot, err := admission.acquire(ctx, a, queued, format, quality)
-			if err != nil {
-				return nil, err
-			}
-			defer slot()
-			return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
-		})
+		prepared[i] = a.prepareBatchSource(ctx, unique[i], format, quality, &admission, queued)
 	}
 	var workers sync.WaitGroup
 	for range min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers, len(unique)) {
@@ -101,4 +89,19 @@ func (a *app) downloadConcurrent(ctx context.Context, items []pendingURL, format
 		}
 	}
 	return results, diskErr
+}
+
+func (a *app) prepareBatchSource(ctx context.Context, item pendingURL, format, quality string, admission *trackAdmission, queued func(int)) preparedTrack {
+	if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
+		return preparedTrack{results: []downloadResult{result}}
+	}
+	results, err := a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
+		slot, err := admission.acquire(ctx, a, queued, item.URL, format, quality)
+		if err != nil {
+			return nil, err
+		}
+		defer slot()
+		return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
+	})
+	return preparedTrack{results: results, err: err}
 }

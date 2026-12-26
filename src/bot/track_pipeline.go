@@ -13,18 +13,25 @@ import (
 // A slow upload applies backpressure before another source process is started.
 // consume owns each result until it returns; cleanup also runs on cancellation.
 func (a *app) orderedTracks(ctx context.Context, count, width int, prepare func(context.Context, int) preparedTrack, consume func(int, preparedTrack) error) error {
+	return a.windowedTracks(ctx, count, width, width, prepare, consume)
+}
+
+// window bounds prepared files and queued work independently of the worker
+// count. A slow position need not idle other workers at an album boundary.
+func (a *app) windowedTracks(ctx context.Context, count, width, window int, prepare func(context.Context, int) preparedTrack, consume func(int, preparedTrack) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if count == 0 {
 		return nil
 	}
 	width = min(max(width, 1), count)
-	jobs := make(chan int, width)
+	window = min(max(width, window), count)
+	jobs := make(chan int, window)
 	ready := make([]chan preparedTrack, count)
 	for i := range ready {
 		ready[i] = make(chan preparedTrack, 1)
 	}
-	for i := range width {
+	for i := range window {
 		jobs <- i
 	}
 	var workers sync.WaitGroup
@@ -76,7 +83,7 @@ func (a *app) orderedTracks(ctx context.Context, count, width int, prepare func(
 		if err != nil {
 			return err
 		}
-		if next := i + width; next < count {
+		if next := i + window; next < count {
 			jobs <- next
 		}
 	}
@@ -92,7 +99,7 @@ type trackAdmission struct {
 	err     error
 }
 
-func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), format, quality string) (func(), error) {
+func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), rawURL, format, quality string) (func(), error) {
 	started := time.Now()
 	b.once.Do(func() { _, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued) })
 	b.mu.Lock()
@@ -102,7 +109,7 @@ func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), 
 	if err == nil && slot == nil {
 		_, slot, err = a.downloads.AcquireContinuation(ctx, queued)
 	}
-	logMediaStageContext(ctx, "download_queue", "youtube", started, 0, err == nil, "format", format, "quality", quality)
+	logMediaStageContext(ctx, "download_queue", sourceHost(rawURL), started, 0, err == nil, "format", format, "quality", quality)
 	return slot, err
 }
 
@@ -124,18 +131,7 @@ func (a *app) streamBatch(ctx context.Context, chatID int64, items []pendingURL,
 		if cached, ok := a.cachedResult(ctx, item, format, quality); ok {
 			return preparedTrack{results: []downloadResult{cached}}
 		}
-		if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
-			return preparedTrack{results: []downloadResult{result}}
-		}
-		results, err := a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
-			slot, err := admission.acquire(ctx, a, nil, format, quality)
-			if err != nil {
-				return nil, err
-			}
-			defer slot()
-			return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
-		})
-		return preparedTrack{results: results, err: err}
+		return a.prepareBatchSource(ctx, item, format, quality, &admission, nil)
 	}, func(i int, track preparedTrack) error {
 		if skip[i] {
 			report.Delivered++

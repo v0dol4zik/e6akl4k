@@ -45,8 +45,8 @@ chmod 600 .env
 | --- | --- | --- |
 | `DOWNLOAD_WORKERS` | `7` | Concurrent heavy downloads, from 1 to 32. |
 | `DOWNLOAD_QUEUE_SIZE` | `0` | Waiting download slots. Zero rejects excess work immediately. |
-| `BATCH_DOWNLOAD_WORKERS` | `2` | Tracks prepared concurrently per batch, playlist part, or searched tracklist, from 1 to 2, within `DOWNLOAD_WORKERS`. Set to `1` to restore sequential preparation. |
-| `BATCH_STREAM_RESULTS` | `false` | Send fresh batch links as soon as their turn is ready, in input order. At most two tracks are in preparation or awaiting delivery. `false` preserves audio albums. ZIP and batches containing duplicate source aliases keep album preparation. |
+| `BATCH_DOWNLOAD_WORKERS` | `3` | Concurrent tracks per collection, from 1 to 3, within `DOWNLOAD_WORKERS`. Set to `1` for sequential preparation. If one playlist can occupy every download slot, allow a small positive `DOWNLOAD_QUEUE_SIZE` so other users can wait. |
+| `BATCH_STREAM_RESULTS` | `false` | Send fresh batch links as soon as their turn is ready, in input order. At most `BATCH_DOWNLOAD_WORKERS` tracks are in preparation or awaiting delivery. `false` preserves audio albums. ZIP and batches containing duplicate source aliases keep album preparation. |
 | `YOUTUBE_SINGLE_EXTRACT` | `true` | With a chosen or saved format, defer a new single-video YouTube link's full extraction to the download. yt-dlp rejects live/unknown-duration/oversized media before transfer. A rejected item may need a metadata-only probe for lighter-format buttons. Set `false` to restore the full preview path. |
 | `LOOKUP_WORKERS` | `2` | Concurrent preview and search jobs, from 1 to 32. |
 | `LOOKUP_QUEUE_SIZE` | `40` | Waiting lookup jobs. |
@@ -63,6 +63,8 @@ chmod 600 .env
 By default, seven downloads start immediately and there is no waiting download queue. An eighth simultaneous request receives a busy response. Lookup and archive jobs retain their own FIFO queues.
 
 For a single YouTube link without a saved format, `YOUTUBE_SINGLE_EXTRACT=true` first reads the title and author through oEmbed, with a three-second deadline and one global lookup slot. The format keyboard omits duration and size estimates on this path; yt-dlp checks duration/live status before transfer and the final file size before delivery. If oEmbed is unavailable, the existing full preview is used within the request's 45-second budget. Playlists retain their full preview. Saved-format and Telegram-cache hits still skip this metadata request.
+
+Long individual playlists with unique YouTube IDs and searched tracklists send the first two positions together, then up to ten at a time. This works independently of `BATCH_STREAM_RESULTS`. Native playlists reuse one fresh listing per request within the export limit. VK Music keeps its own pacing.
 
 An admitted collection releases its download slots between tracks and continues through a separate bounded FIFO queue, including with `DOWNLOAD_QUEUE_SIZE=0`. Two previews from one batch can run together, taking one global lookup slot each. Each full preview has up to 20 seconds within the batch's total 45-second budget. If a single YouTube video times out and `YOUTUBE_SINGLE_EXTRACT=true`, a bounded 10-second oEmbed fallback can provide its title and author. This fallback omits duration/size estimates; yt-dlp checks duration and live status before transfer after the format is chosen. Completed previews survive failures of other links. YouTube aliases share a canonical video ID, format, and quality for both the Telegram cache and concurrent source downloads. Cancelling one recipient leaves a shared source job alive until its last recipient leaves. ZIP requests require local files and therefore bypass the `file_id` cache.
 

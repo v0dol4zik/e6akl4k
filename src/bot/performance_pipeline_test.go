@@ -17,7 +17,15 @@ import (
 
 func blockingMediaTool(t *testing.T, blockProbe bool) (string, string) {
 	t.Helper()
+	return fixtureMediaTool(t, blockProbe, "")
+}
+
+func fixtureMediaTool(t *testing.T, blockProbe bool, delay string) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
+	if delay == "" {
+		delay = `while [ ! -f '` + dir + `/release-'"$id" ]; do sleep 0.01; done`
+	}
 	phase := "download"
 	if blockProbe {
 		phase = "probe"
@@ -31,7 +39,7 @@ case " $* " in *" --simulate "*) phase=probe ;; esac
 printf '%s:%s\n' "$phase" "$id" >> '` + dir + `/calls.log'
 if [ "$phase" = '` + phase + `' ]; then
   : > '` + dir + `/started-'"$id"
-  while [ ! -f '` + dir + `/release-'"$id" ]; do sleep 0.01; done
+  ` + delay + `
 fi
 if [ "$phase" = probe ]; then
   printf '{"id":"%s","title":"%s","duration":180,"extractor":"youtube"}' "$id" "$id"

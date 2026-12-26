@@ -81,7 +81,7 @@ func Load() (Config, error) {
 	if cfg.DownloadQueueSize, err = strictEnvInt("DOWNLOAD_QUEUE_SIZE", 0, 0, 10000); err != nil {
 		return Config{}, err
 	}
-	if cfg.BatchDownloadWorkers, err = strictEnvInt("BATCH_DOWNLOAD_WORKERS", 2, 1, 2); err != nil {
+	if cfg.BatchDownloadWorkers, err = strictEnvInt("BATCH_DOWNLOAD_WORKERS", MaxBatchDownloadWorkers, 1, MaxBatchDownloadWorkers); err != nil {
 		return Config{}, err
 	}
 	if cfg.BatchStreamResults, err = strictEnvBool("BATCH_STREAM_RESULTS", false); err != nil {
@@ -365,6 +365,7 @@ const (
 	MaxPlaylistTracks              = 200
 	MaxPlaylistTracksCeiling       = 1000
 	MaxParallelDownloads           = 7
+	MaxBatchDownloadWorkers        = 3
 )
 
 func firstNonEmpty(values ...string) string {

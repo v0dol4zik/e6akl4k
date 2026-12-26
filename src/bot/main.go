@@ -149,7 +149,7 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 		cfg.DownloadWorkers = maxParallelDownloads
 	}
 	if cfg.BatchDownloadWorkers <= 0 {
-		cfg.BatchDownloadWorkers = 2
+		cfg.BatchDownloadWorkers = settings.MaxBatchDownloadWorkers
 	}
 	if cfg.LookupWorkers <= 0 {
 		cfg.LookupWorkers = 2
@@ -989,11 +989,17 @@ func singleRequest(pending pendingURL) *pendingURL {
 }
 
 func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, status *tgbotapi.Message, reporter *statusReporter) (deliveryReport, error) {
-	report, err := a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(ctx context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
-		// The files are now read-only. A stale file_id can reserve its own retry.
-		diskScopeFrom(ctx).lease.release()
-		return a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter)
-	})
+	var report deliveryReport
+	var err error
+	if streamablePlaylist(pending) {
+		report, err = a.streamPlaylist(ctx, chatID, pending, format, quality, lang, reporter)
+	} else {
+		report, err = a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(ctx context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
+			// The files are now read-only. A stale file_id can reserve its own retry.
+			diskScopeFrom(ctx).lease.release()
+			return a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, false, reporter)
+		})
+	}
 	if err != nil {
 		return report, err
 	}
@@ -1028,8 +1034,8 @@ func (a *app) downloadAndSendPlaylistZIPs(ctx context.Context, chatID int64, pen
 
 // downloadPlaylistBatches downloads the selected tracks of a playlist in batches of size tracks
 // and hands each batch to deliver while the next one downloads, so at most two batches are on
-// disk at once. Legacy ranges wait for part space before taking one download
-// slot. Track-wise parts admit actual writers only, after cache/flight lookup.
+// disk at once. Native ranges reserve part space before taking download slots.
+// Track-wise parts admit actual writers only, after cache/flight lookup.
 func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, format, quality, lang string, reporter *statusReporter, size int, deliver func(context.Context, playlistPart, []downloadResult) (deliveryReport, error)) (deliveryReport, error) {
 	start, end := pending.RangeStart, pending.RangeEnd
 	if start <= 0 {
@@ -1052,8 +1058,15 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 	go func() {
 		defer close(producerDone)
 		defer close(batches)
-		for batchStart := start; batchStart <= end; batchStart += size {
+		native := !searchedTracklist(pending.Preview) && len(pending.Preview.PlaylistSnapshot) == 0 && !argsHaveYouTubeTarget([]string{"--", pending.URL})
+		if native {
+			pending.Preview.listing = &playlistListing{}
+		}
+		for batchStart := start; batchStart <= end; {
 			batchEnd := min(batchStart+size-1, end)
+			if native && pending.Delivery == "individual" && batchStart == start && size == playlistBatchTracks && batchEnd < end {
+				batchEnd = batchStart + firstPlaylistGroup - 1
+			}
 			part := playlistPart{start: batchStart, end: batchEnd, last: end}
 			var lease *diskLease
 			var err error
@@ -1081,6 +1094,7 @@ func (a *app) downloadPlaylistBatches(ctx context.Context, pending pendingURL, f
 				lease.release()
 				return
 			}
+			batchStart = batchEnd + 1
 			if err != nil && (!trackwise || !errors.Is(err, errDiskFull) || len(results) == 0) {
 				return
 			}

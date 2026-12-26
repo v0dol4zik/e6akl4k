@@ -28,8 +28,8 @@ func searchedTracklist(preview mediaPreview) bool {
 }
 
 // downloadPlaylistRange prepares a playlist part under the global download
-// gate. Snapshots and searched tracklists use at most two per-track slots;
-// legacy playlist previews retain their original single-process path.
+// gate. Snapshots and searched tracklists use individual per-track slots;
+// native playlists can split a part into two independent ranges.
 func (a *app) downloadPlaylistRange(ctx context.Context, pending pendingURL, format, quality, lang string, start, end int, reporter *statusReporter) ([]downloadResult, error) {
 	queued := func(position int) {
 		reporter.stage(locale.Text("queued", lang, "position", strconv.Itoa(position)))
@@ -37,6 +37,9 @@ func (a *app) downloadPlaylistRange(ctx context.Context, pending pendingURL, for
 	if !searchedTracklist(pending.Preview) {
 		if hasPlaylistSnapshot(pending.Preview, start, end) {
 			return a.downloadSnapshotRange(ctx, pending, format, quality, lang, start, end, queued)
+		}
+		if a.canSplitNativePart(pending, start, end) {
+			return a.downloadNativePart(ctx, pending, format, quality, start, end, queued)
 		}
 		return a.runDownloadRangeQueuedWithPreview(ctx, pending.URL, format, quality, start, end, pending.Preview, queued, nil)
 	}
@@ -59,16 +62,9 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 	results := make([]downloadResult, 0, max(end-start+1, 0))
 	var admission trackAdmission
 	var diskErr error
-	err := a.orderedTracks(ctx, max(end-start+1, 0), min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers), func(ctx context.Context, i int) preparedTrack {
-		position := start + i
-		var track exportTrack
-		if position >= 1 && position <= len(tracks) {
-			track = tracks[position-1]
-		}
-		reporter.stage(locale.Text("tracklist_progress", lang, "current", strconv.Itoa(position), "total", strconv.Itoa(last), "title", html.EscapeString(shortenRunes(track.line(), 80))))
-		result, err := a.prepareTracklistTrack(ctx, track, format, quality, lang, cache, &admission)
-		result.Position, result.Total = position, last
-		return preparedTrack{results: []downloadResult{result}, err: err}
+	width := min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers, a.cfg.LookupWorkers+a.cfg.LookupQueueSize)
+	err := a.windowedTracks(ctx, max(end-start+1, 0), width, playlistBatchTracks, func(ctx context.Context, i int) preparedTrack {
+		return a.prepareTracklistPosition(ctx, tracks, start+i, last, format, quality, lang, cache, &admission, reporter)
 	}, func(_ int, track preparedTrack) error {
 		if errors.Is(track.err, errDiskFull) {
 			diskErr = track.err
@@ -96,6 +92,17 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 		return nil, err
 	}
 	return results, diskErr
+}
+
+func (a *app) prepareTracklistPosition(ctx context.Context, tracks []exportTrack, position, last int, format, quality, lang string, cache bool, admission *trackAdmission, reporter *statusReporter) preparedTrack {
+	var track exportTrack
+	if position >= 1 && position <= len(tracks) {
+		track = tracks[position-1]
+	}
+	reporter.stage(locale.Text("tracklist_progress", lang, "current", strconv.Itoa(position), "total", strconv.Itoa(last), "title", html.EscapeString(shortenRunes(track.line(), 80))))
+	result, err := a.prepareTracklistTrack(ctx, track, format, quality, lang, cache, admission)
+	result.Position, result.Total = position, last
+	return preparedTrack{results: []downloadResult{result}, err: err}
 }
 
 // Ordinary source failures name the list entry; disk stops stay typed.
@@ -133,7 +140,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 		}
 	}
 	results, err := a.prepareSource(ctx, pendingURL{URL: candidate.URL, Preview: preview}, format, quality, func(ctx context.Context) ([]downloadResult, error) {
-		slot, err := admission.acquire(ctx, a, nil, format, quality)
+		slot, err := admission.acquire(ctx, a, nil, candidate.URL, format, quality)
 		if err != nil {
 			return nil, err
 		}

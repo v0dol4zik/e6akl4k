@@ -124,6 +124,8 @@ type mediaPreview struct {
 	// probe holds single-track metadata only in memory; probedAt bounds its reuse after preview.
 	probe    *mediaInfo
 	probedAt time.Time
+	// listing belongs only to one playlist delivery, never to the saved preview.
+	listing *playlistListing
 	// direct defers extraction to the downloader's pre-transfer match filter.
 	direct bool
 	// Tracks holds the "Artist - Title" export lines, one per playlist position.
@@ -475,6 +477,20 @@ func previewCanSkipProbe(rawURL string, preview mediaPreview) bool {
 			strings.EqualFold(firstNonEmpty(info.Extractor, info.ExtractorKey), "vk_music") &&
 			info.ID == target.sourceID() && preview.SourceID == info.ID
 	}
+	// Other direct sources must match the exact URL and the original probe.
+	// Never infer identity from the slug or reuse a generic redirect.
+	host := sourceHost(rawURL)
+	for _, domain := range []string{"soundcloud.com", "bandcamp.com", "mixcloud.com", "audiomack.com", "newgrounds.com", "ok.ru"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			extractor := strings.ToLower(firstNonEmpty(info.Extractor, info.ExtractorKey))
+			name, _, _ := strings.Cut(domain, ".")
+			if domain == "ok.ru" {
+				name = "odnoklassniki"
+			}
+			return rawURL == preview.URL && info.ID != "" && info.ID == preview.SourceID &&
+				strings.EqualFold(extractor, preview.Extractor) && (extractor == name || strings.HasPrefix(extractor, name+":"))
+		}
+	}
 	if !strings.EqualFold(preview.Extractor, "youtube") ||
 		!strings.EqualFold(firstNonEmpty(info.Extractor, info.ExtractorKey), "youtube") ||
 		info.ID != preview.SourceID {
@@ -562,7 +578,7 @@ func (d *downloader) downloadRangeWithPreview(ctx context.Context, url, format, 
 	} else if previewCanSkipProbe(url, preview) {
 		info = mediaInfoFromPreview(url, preview)
 	} else {
-		info, probeErrors, err = d.probe(ctx, url, "--flat-playlist")
+		info, probeErrors, err = preview.listing.probe(ctx, d, url)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -875,9 +891,6 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		)
 		vkTarget, vk := parseVKMusicURL(url)
 		vkSingle := !playlist && vk && !vkTarget.Playlist
-		if !vkSingle {
-			args = append(args, "--max-sleep-interval", "3")
-		}
 		if !vkSingle || format != "mp3" {
 			args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
 		}

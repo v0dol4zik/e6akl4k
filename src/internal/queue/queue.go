@@ -42,8 +42,8 @@ func (g *Gate) AcquireNotify(ctx context.Context, queued func(int)) (int, func()
 }
 
 // Continuations belong to an admitted request, which may yield its slot
-// between tracks even with no queue for new requests. At most two workers per
-// request and 256 update handlers bound this separate queue to 512 waiters.
+// between tracks even with no queue for new requests. At most three workers per
+// request and 256 update handlers bound this separate queue to 768 waiters.
 func (g *Gate) AcquireContinuation(ctx context.Context, queued func(int)) (int, func(), error) {
 	return g.acquireJob(ctx, queued, true)
 }
@@ -66,7 +66,7 @@ func (g *Gate) acquireJob(ctx context.Context, queued func(int), continuation bo
 	}
 	limit := g.queueLimit
 	if continuation {
-		limit = 512
+		limit = 768
 	}
 	if waiting >= limit {
 		g.mu.Unlock()
