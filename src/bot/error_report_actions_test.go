@@ -101,6 +101,7 @@ func TestErrorSpikeNeedsDistinctUsers(t *testing.T) {
 func TestReportErrorStoresExpectedAndAlertsOnSpike(t *testing.T) {
 	telegram := &statusTestTelegram{}
 	application, state, _, _ := newStatusTestApp(t, telegram)
+	application.cfg.ErrorReportDM = "all"
 	reporter := application.errorReports
 	reporter.interval = 0
 	ctx, cancel := context.WithCancel(context.Background())

@@ -612,6 +612,10 @@ var texts = map[string]map[string]string{
 		"ru": "не удалось получить статистику: {error}",
 		"en": "failed to load statistics: {error}",
 	},
+	"admin_disk_recovered": {
+		"ru": "место на диске снова доступно: свободно {free}.",
+		"en": "disk space recovered: {free} available.",
+	},
 	"admin_disk_warning": {
 		"ru": "мало места на диске: свободно {free}.",
 		"en": "disk space is running low: {free} available.",
@@ -631,7 +635,7 @@ var texts = map[string]map[string]string{
 	"error_report_query":   {"ru": "запрос: {query}", "en": "query: {query}"},
 	"error_report_format":  {"ru": "формат: {format}", "en": "format: {format}"},
 	"error_report_error":   {"ru": "ошибка: <code>{error}</code>", "en": "error: <code>{error}</code>"},
-	"error_report_repeats": {"ru": "ещё таких же за прошлые {minutes} мин: {count}", "en": "same error {count} more times in the previous {minutes} min"},
+	"error_report_repeats": {"ru": "повторов с предыдущего отчёта: {count}", "en": "repeats since the previous report: {count}"},
 	"error_report_spike":   {"ru": "<b>всплеск</b>: эта ошибка у {users} пользователей за {minutes} мин", "en": "<b>spike</b>: {users} users hit this error within {minutes} min"},
 	"error_report_version": {"ru": "версия: <code>{version}</code>", "en": "version: <code>{version}</code>"},
 

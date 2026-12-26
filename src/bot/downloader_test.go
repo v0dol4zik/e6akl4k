@@ -514,6 +514,11 @@ func TestYouTubeDownloadOrder(t *testing.T) {
 		{"sign in uses cookies", []string{"anonymous any 1 " + signIn}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply", "cookies 1 mweb"}, false, false, false, ""},
 		{"sign in without cookies", []string{"anonymous any 1 " + signIn}, false, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply"}, true, false, false, ""},
 		{"anonymous 403 retried", []string{"anonymous 1 1 " + forbidden}, true, "https://www.youtube.com/watch?v=abc", []int{1}, []string{"anonymous 1 tv_simply", "anonymous 1 default"}, false, false, true, ""},
+		{"media 403 twice with PO", []string{"anonymous any 1 " + forbidden}, true, "https://www.youtube.com/shorts/0fj0kbyCRjo", []int{1}, []string{"anonymous 1 default", "anonymous 1 tv_simply", "cookies 1 mweb"}, false, false, false, "default"},
+		{"media 403 persistent with PO", []string{"anonymous any 1 " + forbidden, "cookies any 1 " + forbidden}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default", "anonymous 1 tv_simply", "cookies 1 mweb"}, true, false, false, "default"},
+		{"DNS after retries", []string{"anonymous 1 1 ERROR: [Errno -2] Name or service not known. Giving up after 3 retries"}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default", "anonymous 1 default"}, false, false, false, "default"},
+		{"persistent timeout", []string{"anonymous any 1 ERROR: The read operation timed out. Giving up after 3 retries"}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default", "anonymous 1 default"}, true, false, false, "default"},
+		{"playlist unreachable", []string{"anonymous 1 2 ERROR: [Errno 101] Network is unreachable"}, false, "https://www.youtube.com/playlist?list=x", []int{1, 2}, []string{"anonymous 1,2 default", "anonymous 2 default"}, false, false, false, "default"},
 		{"anonymous 403 twice", []string{"anonymous any 1 " + forbidden}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply", "anonymous 1 default"}, true, false, false, ""},
 		{"no formats falls back to defaults", []string{"anonymous 1 1 " + noFormats}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply", "anonymous 1 default"}, false, false, true, ""},
 		{"remembered defaults go first", nil, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default"}, false, true, true, ""},
@@ -581,6 +586,9 @@ exit $status
 				t.Fatal(err)
 			}
 			d := &downloader{bin: fake, downloadDir: dir, youtubeClients: firstNonEmpty(tc.clients, "tv_simply"), youtubeCookieClients: "mweb"}
+			if strings.HasSuffix(tc.name, "with PO") {
+				d.potProviderURL = "http://provider.invalid"
+			}
 			d.youtubeAlternateFirst.Store(tc.alternateFirst)
 			if tc.cookies {
 				d.cookiesFile = filepath.Join(dir, "cookies.txt")

@@ -436,9 +436,11 @@ func (a *app) postErrorReport(ctx context.Context, chatID int64, entry errorRepo
 	}
 	// Single reports arrive silently; only a spike of the same failure makes a sound.
 	spike := entry.spikeUsers > 0
-	// Operator chats get the post first; administrator DMs also receive a copy,
-	// because important failures must not stay unnoticed in a muted group.
+	// Keep the full operator feed even when personal copies are disabled.
 	a.deliverErrorReport(chatID, text, keyboard, hasKeyboard, spike, "операторский чат")
+	if a.cfg.ErrorReportDM == "off" || (!spike && a.cfg.ErrorReportDM != "all") {
+		return
+	}
 	for _, adminID := range a.administratorIDs(a.ctx) {
 		if adminID == chatID {
 			continue
@@ -500,7 +502,7 @@ func formatErrorReport(entry errorReportEntry, username, lang string) string {
 	text := strings.ToValidUTF8(redactTraceText(report.Error), "")
 	lines = append(lines, locale.Text("error_report_error", lang, "error", html.EscapeString(shortenRunes(text, maxErrorReportText))))
 	if entry.repeats > 0 {
-		lines = append(lines, locale.Text("error_report_repeats", lang, "count", strconv.Itoa(entry.repeats), "minutes", strconv.Itoa(int(errorReportDedupWindow.Minutes()))))
+		lines = append(lines, locale.Text("error_report_repeats", lang, "count", strconv.Itoa(entry.repeats)))
 	}
 	if entry.version != "" {
 		lines = append(lines, locale.Text("error_report_version", lang, "version", html.EscapeString(entry.version)))
@@ -511,12 +513,18 @@ func formatErrorReport(entry errorReportEntry, username, lang string) string {
 // deliveryFailures collects per-track delivery errors so that one playlist or batch delivery
 // produces a single report instead of one post per track.
 type deliveryFailures struct {
-	total int
-	count int
-	lines []string
+	sourceErrors int
+	total        int
+	count        int
+	lines        []string
 }
 
 const maxDeliveryFailureLines = 5
+
+func (f *deliveryFailures) addSource(index int, message string) {
+	f.sourceErrors++
+	f.add(index, message)
+}
 
 func (f *deliveryFailures) add(index int, message string) {
 	f.count++
@@ -528,6 +536,9 @@ func (f *deliveryFailures) add(index int, message string) {
 func (a *app) reportDeliveryFailures(stage string, chatID int64, format string, failures deliveryFailures) {
 	if failures.count == 0 {
 		return
+	}
+	if failures.sourceErrors == failures.count {
+		stage = "download"
 	}
 	text := strings.Join(failures.lines, "\n")
 	if extra := failures.count - len(failures.lines); extra > 0 {

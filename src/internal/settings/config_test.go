@@ -264,3 +264,14 @@ func TestLoadConfigPOTProviderURL(t *testing.T) {
 		}
 	}
 }
+
+func TestErrorReportDM(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "test")
+	for input, want := range map[string]string{"": "spikes", "spikes": "spikes", "ALL": "all", "off": "off", "invalid": ""} {
+		t.Setenv("ERROR_REPORT_DM", input)
+		cfg, err := Load()
+		if (err != nil) != (want == "") || cfg.ErrorReportDM != want {
+			t.Fatalf("%q: mode=%q err=%v", input, cfg.ErrorReportDM, err)
+		}
+	}
+}

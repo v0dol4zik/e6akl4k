@@ -815,12 +815,22 @@ func (d *downloader) probe(ctx context.Context, url string, extra ...string) (*m
 		info, stderr, err = attempt(ctx, false)
 		return info, stderr, err
 	}
-	primaryCtx, cancel := context.WithTimeout(withYandexRoute(ctx, url, primary, false), 10*time.Second)
-	info, stderr, err = attempt(primaryCtx, false)
-	cancel()
+	probeRoute := func(route, label string, fallback bool, timeout time.Duration) {
+		routeCtx, cancel := context.WithTimeout(withYandexRoute(ctx, url, route, false), timeout)
+		defer cancel()
+		start := time.Now()
+		info, stderr, err = attempt(routeCtx, fallback)
+		logMediaStageContext(ctx, "yandex_probe_"+label, sourceHost(url), start, 0, err == nil)
+	}
+	probeRoute(primary, "primary", false, 10*time.Second)
 	if yandexShouldSwitch(ctx, stderr, err) {
 		logMediaStageContext(ctx, "yandex_route_fallback", sourceHost(url), time.Now(), 0, true, "phase", "probe")
-		info, stderr, err = attempt(withYandexRoute(ctx, url, alternate, false), true)
+		probeRoute(alternate, "fallback", true, 18*time.Second)
+		// Routed probes disable yt-dlp retries. Allow one fresh connection
+		// after two transport failures, within the original request deadline.
+		if yandexShouldSwitch(ctx, stderr, err) && (errors.Is(err, context.DeadlineExceeded) || transientNetworkKind(stderr) != "") && retryBudget(ctx) {
+			probeRoute(primary, "reconnect", false, 10*time.Second)
+		}
 	}
 	return info, stderr, err
 }
@@ -881,7 +891,7 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			}
 		}
 		if !playlist && singleYouTubeID(url) != "" {
-			args = append(args, "--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
+			args = append(args, "--print", diskEstimateTemplate, "--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
 		}
 		if playlist {
 			positions := make([]string, len(items))
@@ -984,8 +994,8 @@ func (d *downloader) runWithProgress(ctx context.Context, args []string, manifes
 // signed-in pass pins youtubeCookieClients. Only
 // the items that failed are downloaded again, so a playlist never starts over: once more without
 // cookies and with the other clients after a 403, a bot check, or no audio from the first ones,
-// and then with cookies if YouTube asked to sign in (a bot check, an age gate, a members-only
-// video).
+// and then with cookies on an explicit login request or repeated media 403
+// when the operator configured a PO token provider.
 func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []int, progressFile string) []string, sessionDir, manifest string, selected []int, playlist bool, progress downloadProgress, total int) (string, error) {
 	progressFile := filepath.Join(sessionDir, "progress.log")
 	clients := [2]string{firstNonEmpty(d.youtubeClients, "default"), "default"}
@@ -998,13 +1008,22 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 		clients[0], clients[1] = clients[1], clients[0]
 	}
 	_, stderr, err := d.runWithProgressOnce(ctx, argsBeforeSeparator(argsFor(selected, progressFile), youtubeClientArgs(clients[0])...), progressFile, progress, total)
+	firstMedia403 := youtubeMediaForbidden(stderr)
 	for pass, withCookies := range []bool{false, true} {
 		if err == nil || ctx.Err() != nil {
 			break
 		}
+		if errors.Is(err, errDiskFull) || errors.Is(err, errGroupUnresolved) || diskSpaceError(err) {
+			break
+		}
+		network := transientNetworkKind(stderr)
 		retry := youtubeClientFailure(stderr)
+		reconnect := !withCookies && !retry && network != "" && retryBudget(ctx)
+		if reconnect {
+			retry = true
+		}
 		if withCookies {
-			retry = d.cookiesFile != "" && youtubeSignInRequired(stderr)
+			retry = d.cookiesFile != "" && (youtubeSignInRequired(stderr) || (firstMedia403 && youtubeMediaForbidden(stderr) && d.potProviderURL != "" && retryBudget(ctx)))
 		}
 		if !retry {
 			continue
@@ -1021,6 +1040,18 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 			finished := len(selected) - len(missing)
 			retryProgress = func(completed, _ int) { progress(finished+completed, total) }
 		}
+		if reconnect {
+			// A fresh extraction also re-resolves the CDN. Limit inner retries
+			// and keep the original deadline and missing-item manifest.
+			opts := append(youtubeClientArgs(clients[0]), "--retries", "0", "--fragment-retries", "0", "--extractor-retries", "0", "--socket-timeout", "10")
+			if network == "unreachable" {
+				opts = append(opts, "--force-ipv4")
+			}
+			started := time.Now()
+			_, stderr, err = d.runWithProgressOnce(ctx, argsBeforeSeparator(args, opts...), progressFile, retryProgress, total)
+			logMediaStageContext(ctx, "youtube_reconnect", "youtube", started, 0, err == nil, "reason", network, "items", len(missing))
+			continue
+		}
 		if withCookies {
 			cookies, cleanup, cookieErr := d.isolatedCookieFile()
 			if cookieErr != nil {
@@ -1030,20 +1061,30 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 				}
 				break
 			}
-			log.Printf("YouTube просит вход, повторяю загрузку %d из %d с cookies", len(missing), len(selected))
-			logMediaStage("youtube_signin_retry", "youtube", time.Now(), 0, true, "items", strconv.Itoa(len(missing)))
+			started := time.Now()
 			_, stderr, err = d.runWithProgressOnce(ctx, argsBeforeSeparator(args, append([]string{"--cookies", cookies}, youtubeClientArgs(d.youtubeCookieClients)...)...), progressFile, retryProgress, total)
 			cleanup()
+			logMediaStageContext(ctx, "youtube_signin_retry", "youtube", started, 0, err == nil, "items", len(missing))
 			continue
 		}
 		log.Printf("YouTube не отдал аудио без cookies, повторяю загрузку %d из %d с клиентами %s", len(missing), len(selected), clients[1])
-		logMediaStage("youtube_forbidden_retry", "youtube", time.Now(), 0, true, "items", strconv.Itoa(len(missing)), "clients", clients[1])
+		started := time.Now()
 		_, stderr, err = d.runWithProgressOnce(ctx, argsBeforeSeparator(args, youtubeClientArgs(clients[1])...), progressFile, retryProgress, total)
+		logMediaStageContext(ctx, "youtube_forbidden_retry", "youtube", started, 0, err == nil, "items", len(missing), "clients", clients[1])
 		if err == nil && clients[0] != clients[1] {
 			d.youtubeAlternateFirst.Store(!alternateFirst)
 		}
 	}
 	return stderr, err
+}
+
+func youtubeMediaForbidden(stderr string) bool {
+	for _, line := range strings.Split(strings.ToLower(stderr), "\n") {
+		if strings.Contains(line, "unable to download video data") && isForbiddenFailure(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // youtubeClientArgs pins the YouTube player clients of one yt-dlp run.

@@ -16,6 +16,7 @@ type Config struct {
 	DatabasePath         string
 	CacheChatID          int64
 	ErrorChatID          int64
+	ErrorReportDM        string
 	LastfmAPIKey         string
 	ShazamPython         string
 	YandexProxy          *url.URL
@@ -167,6 +168,12 @@ func Load() (Config, error) {
 	}
 	if cfg.CookieCheckInterval, err = strictEnvDuration("COOKIE_CHECK_INTERVAL", 3*time.Hour, true); err != nil {
 		return Config{}, err
+	}
+	cfg.ErrorReportDM = strings.ToLower(envString("ERROR_REPORT_DM", "spikes"))
+	switch cfg.ErrorReportDM {
+	case "all", "spikes", "off":
+	default:
+		return Config{}, fmt.Errorf("ERROR_REPORT_DM: допустимы all, spikes, off")
 	}
 	if cfg.ErrorDigestInterval, err = strictEnvDuration("ERROR_DIGEST_INTERVAL", 24*time.Hour, true); err != nil {
 		return Config{}, err

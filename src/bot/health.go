@@ -255,6 +255,19 @@ func computeMetricsSnapshot(ctx context.Context, state *store, since time.Time) 
 	return snapshot, nil
 }
 
+// A small recovery margin prevents repeated warnings around the threshold.
+func diskNotice(warned bool, free, floor int64, err error) (bool, string) {
+	if err == nil {
+		if !warned && free < floor {
+			return true, "admin_disk_warning"
+		}
+		if warned && free >= floor+floor/10 {
+			return false, "admin_disk_recovered"
+		}
+	}
+	return warned, ""
+}
+
 func (a *app) startDiskMonitor(ctx context.Context) {
 	if len(a.administratorIDs(ctx)) == 0 || ctx.Err() != nil {
 		return
@@ -267,14 +280,14 @@ func (a *app) startDiskMonitor(ctx context.Context) {
 			var stat syscall.Statfs_t
 			err := syscall.Statfs(filepath.Clean(a.downloader.downloadDir), &stat)
 			free := int64(stat.Bavail * uint64(stat.Bsize))
-			low := err == nil && free < a.cfg.DiskWarningBytes
-			if low && !warned {
+			next, key := diskNotice(warned, free, a.cfg.DiskWarningBytes, err)
+			if key != "" {
 				for _, adminID := range a.administratorIDs(ctx) {
 					lang := a.langOrDefault(adminID)
-					a.sendTextContext(ctx, adminID, locale.Text("admin_disk_warning", lang, "free", humanSize(free, lang)), "", nil)
+					a.sendTextContext(ctx, adminID, locale.Text(key, lang, "free", humanSize(free, lang)), "", nil)
 				}
 			}
-			warned = low
+			warned = next
 			select {
 			case <-ctx.Done():
 				return

@@ -104,6 +104,7 @@ func TestReportErrorPostsToCacheChannel(t *testing.T) {
 	defer state.Close()
 	telegram := &cookieTestTelegram{}
 	application := newCookieTestApp(t, telegram, state, dir)
+	application.cfg.ErrorReportDM = "all"
 	reporter := newErrorReporter(-1001)
 	reporter.interval = 0
 	application.errorReports = reporter
@@ -216,6 +217,133 @@ func TestDiagnosticsShareRedaction(t *testing.T) {
 			if strings.Contains(text, "SAMPLE") {
 				t.Fatal(text)
 			}
+		}
+	}
+}
+
+func TestPersonalReportModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode   string
+		target int64
+		want   int
+	}{
+		{"spikes", -1001, 3}, {"off", -1001, 2}, {"all", -1001, 4}, {"all", 10, 2},
+	} {
+		telegram := &statusTestTelegram{}
+		a, _, _, _ := newStatusTestApp(t, telegram)
+		a.cfg.ErrorReportDM = tc.mode
+		r := a.errorReports
+		for _, user := range []int64{11, 11, 10, 12, 13, 14} {
+			a.reportError(errorReport{Stage: "disk", Error: errDiskFull.Error(), UserID: user})
+		}
+		for len(r.queue) > 0 {
+			a.postErrorReport(t.Context(), tc.target, <-r.queue)
+		}
+		calls := telegram.snapshot()
+		if len(calls) != tc.want || calls[0].chatID != fmt.Sprint(tc.target) || !calls[0].silent || calls[len(calls)-1].silent || !strings.Contains(calls[0].markup, "erp:copy:") {
+			t.Fatalf("%+v: %#v", tc, calls)
+		}
+		if tc.mode == "spikes" && (calls[1].chatID != "-1001" || calls[2].chatID != "10") {
+			t.Fatal(calls)
+		}
+	}
+}
+
+func TestDiskIncidentTimeline(t *testing.T) {
+	r := newErrorReporter(-1001)
+	now := time.Date(2026, 12, 23, 21, 33, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	report := errorReport{Stage: "disk", Error: errDiskFull.Error()}
+	for i, minutes := range []int{0, 6, 2, 94} {
+		now = now.Add(time.Duration(minutes) * time.Minute)
+		n, ok := r.admit(report)
+		if ok != (i == 0 || i == 3) {
+			t.Fatalf("step %d", i)
+		}
+		if i == 3 {
+			for _, lang := range []string{"ru", "en"} {
+				text := formatErrorReport(errorReportEntry{report: report, repeats: n}, "", lang)
+				if n != 2 || strings.Contains(text, "10") || !strings.Contains(text, "2") {
+					t.Fatal(text)
+				}
+			}
+		}
+	}
+	warned := false
+	for _, tc := range []struct {
+		free int64
+		err  error
+		key  string
+	}{{901, nil, "admin_disk_warning"}, {0, context.Canceled, ""}, {900, nil, ""}, {1040, nil, ""}, {1200, nil, "admin_disk_recovered"}, {1200, nil, ""}} {
+		next, key := diskNotice(warned, tc.free, 1024, tc.err)
+		if key != tc.key {
+			t.Fatalf("%+v: %s", tc, key)
+		}
+		warned = next
+	}
+}
+
+func TestReportSourceFailuresSeparatelyFromSend(t *testing.T) {
+	a, _, _, _ := newStatusTestApp(t, &statusTestTelegram{})
+	failures := deliveryFailures{total: 10}
+	failures.addSource(3, "Видео недоступно (удалено или заблокировано).")
+	failures.addSource(10, "HTTP Error 403: Forbidden")
+	a.reportDeliveryFailures("send", 11, "mp3", failures)
+	if len(a.errorReports.queue) != 1 || (<-a.errorReports.queue).report.Stage != "download" {
+		t.Fatal("wrong source stage")
+	}
+	failures.add(2, "telegram timeout")
+	a.reportDeliveryFailures("send", 11, "mp3", failures)
+	if len(a.errorReports.queue) != 1 || (<-a.errorReports.queue).report.Stage != "send" {
+		t.Fatal("wrong mixed stage")
+	}
+}
+
+// Anonymized replay including the four folded events. The independent
+// filesystem monitor's warning is tested in TestDiskIncidentTimeline.
+func TestIncidentReportReplay(t *testing.T) {
+	telegram := &statusTestTelegram{}
+	a, state, _, _ := newStatusTestApp(t, telegram)
+	a.cfg.ErrorReportDM = "spikes"
+	r := a.errorReports
+	var now time.Time
+	r.now = func() time.Time { return now }
+	const denied = "ERROR: unable to download video data: HTTP Error 403: Forbidden"
+	const route = "[Errno 101] Network is unreachable"
+	disk := errDiskFull.Error()
+	for _, tc := range []struct {
+		day, hour, minute int
+		user              int64
+		stage, message    string
+	}{
+		{19, 22, 3, 11, "download", "[Errno -2] Name or service not known"},
+		{20, 2, 24, 12, "download", denied},
+		{20, 14, 58, 13, "disk", disk},
+		{20, 15, 15, 14, "download", "[3/10] Видео недоступно\n[10/10] " + denied},
+		{20, 15, 26, 13, "disk", disk},
+		{20, 21, 10, 12, "download", denied},
+		{22, 18, 49, 15, "download", route}, {22, 18, 51, 15, "download", route},
+		{23, 6, 21, 16, "download", "[Errno -3] Temporary failure in name resolution"},
+		{23, 8, 59, 17, "download", "The read operation timed out"},
+		{23, 21, 33, 18, "disk", disk}, {23, 21, 39, 18, "disk", disk}, {23, 21, 41, 18, "disk", disk},
+		{23, 23, 15, 19, "disk", disk}, {23, 23, 15, 19, "disk", disk},
+		{25, 2, 52, 13, "preview", "[Errno 104] Connection reset by peer"},
+		{25, 9, 29, 13, "preview", "The handshake operation timed out"},
+	} {
+		now = time.Date(2026, 12, tc.day, tc.hour, tc.minute, 0, 0, time.UTC)
+		a.reportError(errorReport{Stage: tc.stage, UserID: tc.user, Error: tc.message})
+		for len(r.queue) > 0 {
+			a.postErrorReport(t.Context(), -1001, <-r.queue)
+		}
+	}
+	calls := telegram.snapshot()
+	real, _, err := state.errorReportCounts(t.Context(), time.Time{})
+	if err != nil || real != 17 || len(calls) != 13 {
+		t.Fatalf("saved=%d posted=%d err=%v", real, len(calls), err)
+	}
+	for _, call := range calls {
+		if call.chatID != "-1001" || !call.silent || !strings.Contains(call.markup, "erp:copy:") {
+			t.Fatalf("unexpected delivery %+v", call)
 		}
 	}
 }

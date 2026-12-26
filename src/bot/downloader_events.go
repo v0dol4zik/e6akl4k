@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,6 +101,8 @@ func (e *downloadEvents) event(line string) {
 	}
 	event := strings.TrimPrefix(line, mediaEventPrefix)
 	switch {
+	case strings.HasPrefix(event, "space:"):
+		e.refineDiskEstimate(strings.TrimPrefix(event, "space:"))
 	case event == "transfer":
 		e.stage("source_extract", e.preparedAt, 0, true)
 		e.preparedAt = time.Time{}
@@ -173,4 +176,26 @@ func (e *downloadEvents) watchSlowTransfer(ctx context.Context, cancel context.C
 			}
 		}
 	}()
+}
+
+// Only print numeric metadata, never the download URL.
+const diskEstimateTemplate = "before_dl:" + mediaEventPrefix + "space:%(duration)j:%(filesize,filesize_approx)j"
+
+func (e *downloadEvents) refineDiskEstimate(data string) {
+	duration, size, ok := strings.Cut(data, ":")
+	seconds, err := strconv.ParseFloat(duration, 64)
+	if !ok || err != nil || !(seconds > 0 && seconds <= math.MaxInt32) {
+		return
+	}
+	format := e.format
+	if format == "vorbis" {
+		format = "ogg"
+	}
+	output := estimateTrackBytes(int(math.Ceil(seconds)), format, e.quality)
+	source, err := strconv.ParseFloat(size, 64)
+	peak := diskBatchFactor * output
+	if err == nil && source > 0 && source < math.MaxInt64/2 {
+		peak = max(peak, int64(math.Ceil(source))+output)
+	}
+	growMediaGrant(e.ctx, peak)
 }

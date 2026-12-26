@@ -249,3 +249,45 @@ func TestPlaylistStopsWhenDiskStaysFull(t *testing.T) {
 		t.Fatalf("files left on disk: %v %v", left, err)
 	}
 }
+
+func TestDiskRefineGrantFromYouTubeMetadata(t *testing.T) {
+	const floor = 1 << 30
+	for _, tc := range []struct {
+		name   string
+		free   int64
+		fields string
+		want   int64
+		reject bool
+	}{
+		{"long", floor + 2<<30, "14400:838860800", 838860800 + estimateTrackBytes(14400, "mp3", "128"), false},
+		{"too little", floor + 512<<20, "14400:838860800", 0, true},
+		{"unknown input", floor + 256<<20, "3600.1:NA", 2 * estimateTrackBytes(3601, "mp3", "128"), false},
+		{"bad", floor + 256<<20, "NaN:1", 1 << 20, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := newDiskBudget(func() (int64, error) { return tc.free, nil }, floor)
+			ctx, finish, err := monitorDiskWrite(withDiskBudget(t.Context(), b), t.TempDir(), 1<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e := newDownloadEvents(ctx, []string{"--audio-format", "mp3", "--audio-quality", "128K"})
+			stream := e.stream()
+			for _, part := range []string{mediaEventPrefix + "spa", "ce:" + tc.fields + "\n"} {
+				_, _ = stream.Write([]byte(part))
+			}
+			b.mu.Lock()
+			got := diskScopeFrom(ctx).lease.limit
+			b.mu.Unlock()
+			if err := finish(); errors.Is(err, errDiskFull) != tc.reject || (!tc.reject && got != tc.want) {
+				t.Fatalf("limit=%d err=%v", got, err)
+			}
+			if t.Context().Err() != nil {
+				t.Fatal("cancelled parent")
+			}
+		})
+	}
+	b := newDiskBudget(func() (int64, error) { return 901 << 20, nil }, floor)
+	if _, _, err := monitorDiskWrite(withDiskBudget(t.Context(), b), t.TempDir(), 1); !errors.Is(err, errDiskFull) {
+		t.Fatal(err)
+	}
+}

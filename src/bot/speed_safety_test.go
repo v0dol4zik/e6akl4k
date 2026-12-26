@@ -430,3 +430,57 @@ func TestYTDLPStageHooksWithLocalAudio(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the real yt-dlp template and command cancellation with local media.
+// The long duration is declared in metadata so this never needs a large file.
+func TestYTDLPDiskEstimateWithLocalAudio(t *testing.T) {
+	bin, err := exec.LookPath("yt-dlp")
+	if err != nil {
+		t.Skip("yt-dlp unavailable")
+	}
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "input.wav")
+	if output, err := exec.CommandContext(t.Context(), "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc", "-t", "1", wav).CombinedOutput(); err != nil {
+		t.Fatalf("fixture %v %s", err, output)
+	}
+	infoFile := filepath.Join(dir, "input.json")
+	data, _ := json.Marshal(map[string]any{"id": "local", "title": "local", "duration": 7200, "filesize_approx": 250 << 20, "extractor": "Generic", "extractor_key": "Generic", "webpage_url": "file://" + wav, "url": "file://" + wav, "ext": "wav"})
+	if err := os.WriteFile(infoFile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		spare  int64
+		reject bool
+	}{{"low", 100 << 20, true}, {"enough", 600 << 20, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			b := newDiskBudget(func() (int64, error) { return (1 << 30) + tc.spare, nil }, 1<<30)
+			ctx, cancel := context.WithTimeout(withDiskBudget(t.Context(), b), 20*time.Second)
+			defer cancel()
+			work, finish, err := monitorDiskWrite(ctx, root, 8<<20)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &downloader{bin: bin, downloadDir: root}
+			args := []string{"--ignore-config", "--enable-file-urls", "--no-simulate", "--print", diskEstimateTemplate, "--load-info-json", infoFile, "-x", "--audio-format", "mp3", "--audio-quality", "128K", "-o", filepath.Join(root, "out.%(ext)s")}
+			_, stderr, err := d.runWithProgressOnce(work, args, filepath.Join(root, "progress"), nil, 1)
+			stopErr := finish()
+			if tc.reject {
+				if !errors.Is(err, errDiskFull) || !errors.Is(stopErr, errDiskFull) {
+					t.Fatalf("expected early rejection: %v %v %s", err, stopErr, stderr)
+				}
+				return
+			}
+			if err != nil || stopErr != nil || !regularFileExists(filepath.Join(root, "out.mp3")) {
+				t.Fatalf("conversion %v %v %s", err, stopErr, stderr)
+			}
+			if got := diskScopeFrom(work).lease.limit; got != (250<<20)+estimateTrackBytes(7200, "mp3", "128") {
+				t.Fatalf("wrong grant %d", got)
+			}
+		})
+	}
+}

@@ -1472,7 +1472,7 @@ func (a *app) sendResultsIndividuallyWithSummary(chatID int64, results []downloa
 			continue
 		}
 		if result.Error != "" {
-			failures.add(i+1, result.Error)
+			failures.addSource(i+1, result.Error)
 			a.sendText(chatID, locale.Text("send_error", lang, "idx", idx, "total", total, "error", html.EscapeString(localizedMediaError(result.Error, lang))), "HTML", nil)
 			continue
 		}
@@ -1681,7 +1681,7 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 		case result.TooLarge:
 			tooLarge = append(tooLarge, result)
 		case result.Error != "":
-			failures.add(i+1, result.Error)
+			failures.addSource(i+1, result.Error)
 		case regularFileExists(result.FilePath):
 			// A file over the limit would make its archive part too large as well.
 			if size := regularFileSize(result.FilePath); size > a.fileLimit() {

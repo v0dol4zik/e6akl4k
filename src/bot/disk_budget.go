@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,14 +23,15 @@ const (
 var errDiskFull = errors.New("not enough free disk space")
 
 type diskBudget struct {
-	mu         sync.Mutex
-	leases     map[*diskLease]struct{}
-	active     int
-	monitoring bool
-	floor      int64
-	free       func() (int64, error)
-	poll       time.Duration
-	timeout    time.Duration
+	mu                sync.Mutex
+	leases            map[*diskLease]struct{}
+	active            int
+	monitoring        bool
+	floor             int64
+	lastFree, pending int64 // latest sample under mu
+	free              func() (int64, error)
+	poll              time.Duration
+	timeout           time.Duration
 
 	groups chan struct{} // One slot per monitored command, retained through quarantine.
 	probe  func(int) (bool, error)
@@ -49,6 +51,7 @@ type diskLease struct {
 }
 
 type diskWriter struct {
+	trace  string
 	cancel context.CancelCauseFunc
 	idle   bool
 	failed bool
@@ -117,11 +120,15 @@ func (b *diskBudget) reserve(ctx context.Context, bytes int64, wait bool, waitin
 			b.mu.Unlock()
 			return lease, nil
 		}
+		refused := err != nil || !wait || !time.Now().Before(deadline)
+		if refused && ctx.Err() == nil {
+			b.logRefusal(diskReason(err, "reserve"), diskTrace(ctx), bytes, 0)
+		}
 		b.mu.Unlock()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err != nil || !wait || !time.Now().Before(deadline) {
+		if refused {
 			return nil, errDiskFull
 		}
 		if waiting != nil {
@@ -176,8 +183,21 @@ func (l *diskLease) track(dir string) {
 	}
 }
 
-func (w *diskWriter) stop() {
+func diskTrace(ctx context.Context) string {
+	if op := mediaOperationFromContext(ctx); op != nil {
+		return op.id
+	}
+	return ""
+}
+
+func (b *diskBudget) logRefusal(reason, trace string, requested, used int64) {
+	slog.Warn("disk_refusal", "reason", reason, "trace_id", trace, "free_bytes", b.lastFree, "floor_bytes", b.floor, "pending_bytes", b.pending, "requested_bytes", requested, "used_bytes", used)
+}
+
+func (l *diskLease) stop(reason string, requested, used int64) {
+	w := l.writer
 	if !w.failed {
+		l.budget.logRefusal(reason, w.trace, requested, used)
 		w.failed = true
 		w.cancel(errDiskFull)
 	}
@@ -217,7 +237,7 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 		if err != nil {
 			if !w.failed {
 				log.Printf("measure download workspace: %v", err)
-				w.stop()
+				lease.stop("workspace_stat", lease.limit, 0)
 			}
 			used = 0
 		}
@@ -231,6 +251,7 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 	if err != nil {
 		log.Printf("disk space check: %v", err)
 	}
+	b.lastFree, b.pending = free, pending
 	room := free - b.floor - pending
 	stopping, newStop := false, false
 	for _, obs := range writers {
@@ -238,7 +259,7 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 		if !w.failed {
 			if err != nil {
 				if !w.idle {
-					w.stop()
+					lease.stop("statfs", lease.limit, obs.used)
 				}
 			} else if extra := obs.used - lease.limit; extra > 0 {
 				// At a checkpoint the growth is already paid for in Statfs.
@@ -246,7 +267,7 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 					extra = 0
 				}
 				if room < extra {
-					w.stop()
+					lease.stop("growth", lease.limit+extra, obs.used)
 					newStop = true
 					if obs.idle {
 						room -= min(lease.limit, obs.used)
@@ -264,7 +285,7 @@ func (b *diskBudget) sampleLocked(checkpoint *diskLease) (int64, error) {
 		// Stop the overrun first. While it unwinds, stop other writers only
 		// if they're still growing under pressure. Don't stop read-only work.
 		if free < b.floor && !obs.idle && (!stopping || !newStop && obs.used > w.used) {
-			w.stop()
+			obs.lease.stop("floor", obs.lease.limit, obs.used)
 		}
 		w.used = obs.used
 	}
@@ -321,16 +342,19 @@ func monitorDiskWrite(ctx context.Context, dir string, estimate int64) (context.
 	if part != nil && !part.closed && part.writer == nil && part.limit > 0 {
 		free, err := b.free()
 		if err != nil || free < b.floor {
+			b.lastFree = free
+			b.logRefusal(diskReason(err, "floor"), diskTrace(ctx), limit, 0)
 			return ctx, nil, errDiskFull
 		}
 		limit = min(limit, part.limit)
 		part.limit -= limit
 	} else if room, err := b.sampleLocked(nil); err != nil || room < limit {
+		b.logRefusal(diskReason(err, "admission"), diskTrace(ctx), limit, 0)
 		return ctx, nil, errDiskFull
 	}
 	lease := &diskLease{budget: b, limit: limit, dirs: map[string]struct{}{dir: {}}}
 	work, cancel := context.WithCancelCause(context.WithValue(ctx, diskScopeKey{}, diskScope{budget: b, lease: lease, dir: dir}))
-	lease.writer = &diskWriter{cancel: cancel}
+	lease.writer = &diskWriter{cancel: cancel, trace: diskTrace(ctx)}
 	b.leases[lease] = struct{}{}
 	b.active++
 	if !b.monitoring {
@@ -420,7 +444,8 @@ func startDiskWrite(ctx context.Context) error {
 		w.idle = false
 		if ctx.Err() == nil {
 			if free, err := b.free(); err != nil || free < b.floor {
-				w.stop()
+				b.lastFree = free
+				scope.lease.stop(diskReason(err, "floor"), scope.lease.limit, w.used)
 			}
 		}
 		b.mu.Unlock()
@@ -441,7 +466,7 @@ func diskCommandError(ctx context.Context, err error, stderr string) error {
 		msg := strings.ToLower(stderr)
 		if diskSpaceError(err) || strings.Contains(msg, "no space left on device") || strings.Contains(msg, "disk quota exceeded") {
 			scope.budget.mu.Lock()
-			scope.lease.writer.stop()
+			scope.lease.stop("enospc_or_quota", scope.lease.limit, scope.lease.writer.used)
 			scope.budget.mu.Unlock()
 			return context.Cause(ctx)
 		}
@@ -476,4 +501,35 @@ func estimateSelectionBytes(preview mediaPreview, start, end int, format, qualit
 func playlistZIPBatchSize(format, quality string) int {
 	size := int(playlistZIPBatchBytes / estimateAudioSize(averageTrackSeconds, format, quality))
 	return min(max(size, playlistBatchTracks), playlistZIPBatchTracks)
+}
+
+func diskReason(err error, reason string) string {
+	if err != nil {
+		return "statfs"
+	}
+	return reason
+}
+
+// Refine the grant when yt-dlp learns the duration of a fast-preview track.
+// The child may already be writing. Never credit observed files here.
+func growMediaGrant(ctx context.Context, peak int64) {
+	scope := diskScopeFrom(ctx)
+	b, l := scope.budget, scope.lease
+	if b == nil || l == nil || scope.dir == "" {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if ctx.Err() != nil || l.closed || l.writer == nil || l.quarantine != nil || peak <= l.limit {
+		return
+	}
+	room, err := b.sampleLocked(nil)
+	if l.writer.failed || peak <= l.limit {
+		return
+	}
+	if err != nil || room < peak-l.limit {
+		l.stop(diskReason(err, "before_transfer"), peak, l.writer.used)
+		return
+	}
+	l.limit = peak
 }

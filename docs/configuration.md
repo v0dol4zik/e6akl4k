@@ -16,6 +16,7 @@ chmod 600 .env
 | `BOT_TOKEN` | required | Token issued by `@BotFather`. |
 | `CACHE_CHAT_ID` | empty | Private cache channel ID used for inline audio and, by default, for user-facing error reports. |
 | `INLINE_CACHE_CHAT_ID` | empty | Legacy alias for `CACHE_CHAT_ID`. |
+| `ERROR_REPORT_DM` | `spikes` | Administrator DM copies of individual error reports. Choose `spikes`, `all` or `off`. |
 | `ERROR_CHAT_ID` | `CACHE_CHAT_ID` | Optional separate chat for user-facing error reports. Without both variables error reporting is disabled. |
 | `LASTFM_API_KEY` | empty | [Last.fm API key](https://www.last.fm/api/account/create) for linking profiles and fetching lists. Removing the key hides `/lastfm` from the menu and help. Existing links remain in SQLite until the user runs `/lastfm off` or taps the unlink button in an old menu. |
 | `SHAZAM_PYTHON` | `python3` (Docker: `/opt/shazam/bin/python`) | Python interpreter with `requirements-shazam.txt` installed for voice-message music recognition. No Shazam API key is needed. |
@@ -116,9 +117,11 @@ Structured `media_stage` log records split latency into source probing/downloadi
 
 ## Error reports
 
-Every error a user sees (link preview, search, download, playlist or ZIP delivery, cached re-send, `/history`, and inline downloads) is also posted to `ERROR_CHAT_ID` or, by default, to the cache channel. A post contains the stage, the user ID and last known username, the link with only track-identifying query parameters (`v`, `list`, `t`, `track`), the search query, the format, and the error text with signed-URL and cookie fragments removed.
+The operator feed goes to `ERROR_CHAT_ID` or, by default, the cache channel. Administrators now receive personal copies only for spikes. Set `ERROR_REPORT_DM=all` to restore all copies or `off` to disable copies. An explicitly configured private operator chat still gets the full feed. Use a group or channel for the feed to keep ordinary reports out of private messages. Disk and session alerts are independent of this setting.
 
-Cancellations, a busy queue, rate limits, and the playlist size limit are not reported. Identical stage and error pairs are folded for ten minutes (per-video IDs in `yt-dlp` messages are ignored for this comparison), and the next post of the same error shows how many repeats were folded. Per-track failures of one playlist or batch are combined into a single post. Posts are sent by one background worker at most every three seconds from a queue of 64 distinct reports; overflow is dropped and counted as `error_reports_dropped`, delivered posts as `error_reports_sent`.
+The feed includes preview, search, download, playlist and ZIP delivery, cached re-send, `/history` and inline failures. A post contains the stage, the user ID and last known username, the link with only track-identifying query parameters (`v`, `list`, `t`, `track`), the search query, the format, and the error text with signed-URL and cookie fragments removed.
+
+Cancellations, a busy queue, rate limits, and the playlist size limit are not reported. Identical stage and error pairs are folded for ten minutes (per-video IDs in `yt-dlp` messages are ignored for this comparison), and the next post of the same error shows how many repeats were folded since the previous report, even when the next post arrives hours later. A batch that failed only at the source uses the download stage. Per-track failures of one playlist or batch are combined into a single post. Posts are sent by one background worker at most every three seconds from a queue of 64 distinct reports; overflow is dropped and counted as `error_reports_dropped`, delivered posts as `error_reports_sent`.
 
 Every report has a short ID such as `r1a2b3c4`, which is also written to the `error_report id=…` log line, and shows the bot commit and `yt-dlp` version. SQLite reports older than 14 days are eligible for removal during retention at startup and every ten minutes. The optional error digest also prunes them when due. This does not remove copies already sent to Telegram.
 
@@ -158,7 +161,16 @@ Each bot process uses a private, locked `.musicbot-sessions-*` directory under `
 Local media jobs share space on `DOWNLOAD_DIR`, including single tracks,
 playlists, fragments, conversion files and ZIP output. The bot reserves an
 estimated allowance before writing; an unknown duration starts with the
-estimate for a four-minute track. Legacy playlist parts can wait up to 15
+estimate for a four-minute track. For a single YouTube video the yt-dlp
+`before_dl` hook updates the estimate using duration and source bytes as soon
+as they are available. The bot requests the larger of twice the estimated
+output and the sum of input and output. A refused increase stops the writer.
+The log event `disk_refusal` records the reason, trace ID when available,
+latest free space, floor, commitments, requested and observed bytes.
+Administrators get one low-space notice and a recovery notice at 110% of
+the configured floor. Failed filesystem checks preserve the alert state.
+
+Legacy playlist parts can wait up to 15
 minutes for space before taking a worker. Track-wise batches and playlists
 look up cached Telegram file IDs first. Only the source flight that actually
 writes needs a grant, even if several requests share it. A stale ID needs a
@@ -237,7 +249,28 @@ Yandex Music answers HTTP 451 to servers outside the CIS: its links then get a "
 
 The relay routes only Yandex Music host names and drops every other destination, so it cannot be used as a general exit. Use `socks5h` so that the host name, not a local DNS answer, reaches the relay.
 
+### Single-track preview retries
+
+With a distinct `YANDEX_FALLBACK_PROXY`, a single-track probe has up to
+10 seconds on the primary route and 18 seconds on the alternate. A transport
+failure on the alternate allows one new connection to the primary for up
+to 10 seconds. The request deadline always applies. The stages
+`yandex_probe_primary`, `yandex_probe_fallback` and `yandex_probe_reconnect`
+record the outcome without proxy addresses.
+
 ## YouTube PO tokens
+
+A DNS error, unreachable route, connection reset or timeout on the first
+anonymous download permits one fresh extraction with internal retries
+disabled and a 10-second socket timeout. Only an unreachable route selects
+IPv4 for that attempt. Reconnects require at least five seconds remaining
+when the request has a deadline. The bot retries only missing positions.
+
+When both anonymous clients return a media download 403 and both a PO
+provider and YouTube cookies are configured, the bot makes one final attempt
+using an isolated copy of the session. This uses the configured account for
+those requests. Explicit sign-in requests still use the existing cookie path.
+Retry stages include elapsed time and actual success.
 
 YouTube answers media requests without a proof-of-origin (PO) token with `403` for more and more clients, and which clients still work without one changes from hour to hour (see [deployment](deployment.md#http-error-403-forbidden-with-valid-cookies)). `docker-compose.yml` has an optional `bgutil-pot` service, the [bgutil PO token server](https://github.com/Brainicism/bgutil-ytdlp-pot-provider), which listens on port 4416 of the project network only. The bot image ships the matching `yt-dlp` plugin in `/opt/yt-dlp-plugins`, outside the default plugin folders, so it loads only when the provider is set:
 

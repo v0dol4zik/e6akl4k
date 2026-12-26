@@ -160,3 +160,62 @@ fi
 		t.Fatalf("attempts:\n%s", got)
 	}
 }
+
+func TestYandexProbeIncidentRoutes(t *testing.T) {
+	const track = "https://music.yandex.ru/album/43985983/track/153256614"
+	for _, tc := range []struct {
+		name, failUntil, want string
+		success               bool
+	}{
+		{"fallback", "1", "primary fallback", true},
+		{"reconnect", "2", "primary fallback primary", true},
+		{"persistent", "3", "primary fallback primary", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin, cookies, logPath := filepath.Join(dir, "yt-dlp"), filepath.Join(dir, "cookies"), filepath.Join(dir, "attempts")
+			t.Setenv("Y_TEST_ATTEMPTS", logPath)
+			t.Setenv("Y_TEST_FAILURES", tc.failUntil)
+			script := `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+ if [ "$1" = --proxy ]; then shift; proxy=$1; fi
+ shift
+done
+case "$proxy" in
+ *primary.invalid*) echo primary ;;
+ *fallback.invalid*) echo fallback ;;
+ *) echo unknown ;;
+esac >> "$Y_TEST_ATTEMPTS"
+attempt=$(wc -l < "$Y_TEST_ATTEMPTS")
+if [ "$attempt" -le "$Y_TEST_FAILURES" ]; then
+ if [ "$attempt" = 1 ]; then
+   echo 'ERROR: [yandexmusic:track] 153256614: [Errno 104] Connection reset by peer' >&2
+ else
+   echo 'ERROR: [yandexmusic:track] 153256614: _ssl.c:975: The handshake operation timed out' >&2
+ fi
+ echo null
+ exit 0
+fi
+echo '{"id":"153256614","title":"Track","duration":193,"extractor":"yandexmusic:track"}'
+`
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cookies, []byte("# Netscape HTTP Cookie File\n.yandex.ru\tTRUE\t/\tTRUE\t2147483647\tSession_id\tvalue\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			d := &downloader{bin: bin, downloadDir: dir, yandexCookiesFile: cookies, probeCache: newProbeJSONCache(), yandexSingleProxy: &url.URL{Scheme: "socks5h", Host: "primary.invalid:1080"}, yandexFallbackProxy: &url.URL{Scheme: "socks5h", Host: "fallback.invalid:1080"}}
+			_, err := d.preview(t.Context(), track)
+			if (err == nil) != tc.success {
+				t.Fatalf("preview err=%v", err)
+			}
+			if got := strings.Join(strings.Fields(string(mustReadFile(t, logPath))), " "); got != tc.want {
+				t.Fatalf("routes %q", got)
+			}
+			entry := d.probeCache.getEntry(track)
+			if entry.fallback != (tc.name == "fallback") || (len(entry.raw) > 0) != tc.success {
+				t.Fatal("wrong signed URL route")
+			}
+		})
+	}
+}
