@@ -24,7 +24,7 @@ import (
 
 const maxVoiceBytes = 2 << 20
 
-var errVoiceTooLarge = errors.New("voice sample exceeds 2 MiB")
+var errTelegramFileTooLarge = errors.New("Telegram file exceeds download limit")
 
 func newVoiceFileClient() *http.Client {
 	return &http.Client{
@@ -209,7 +209,7 @@ func (a *app) voiceRecognitionError(chatID, userID int64, lang string, status *t
 	switch {
 	case errors.Is(err, errMusicNotRecognized):
 		key = "recognition_not_found"
-	case errors.Is(err, errVoiceTooLarge):
+	case errors.Is(err, errTelegramFileTooLarge):
 		key = "recognition_too_large"
 	case errors.Is(err, errInvalidVoiceAudio):
 		key = "recognition_invalid_audio"
@@ -260,6 +260,10 @@ func (c voiceMetadataClient) Do(request *http.Request) (*http.Response, error) {
 }
 
 func (a *app) downloadVoiceFile(ctx context.Context, fileID, path string) error {
+	return a.downloadTelegramFile(ctx, fileID, path, maxVoiceBytes)
+}
+
+func (a *app) downloadTelegramFile(ctx context.Context, fileID, path string, limit int64) error {
 	// A client copy gives getFile this job's context without changing the shared bot client.
 	bot := *a.bot
 	bot.Client = voiceMetadataClient{ctx: ctx, base: bot.Client}
@@ -270,11 +274,11 @@ func (a *app) downloadVoiceFile(ctx context.Context, fileID, path string) error 
 		}
 		return errors.New("Telegram getFile failed")
 	}
-	if file.FileSize > maxVoiceBytes {
-		return errVoiceTooLarge
+	if int64(file.FileSize) > limit {
+		return errTelegramFileTooLarge
 	}
 	if a.cfg.TelegramAPIURL != "" && filepath.IsAbs(file.FilePath) {
-		return a.copyLocalVoiceFile(ctx, file.FilePath, path)
+		return a.copyLocalTelegramFile(ctx, file.FilePath, path, limit)
 	}
 	address, err := voiceFileURL(a.cfg.TelegramAPIURL, a.bot.Token, file.FilePath)
 	if err != nil {
@@ -282,29 +286,29 @@ func (a *app) downloadVoiceFile(ctx context.Context, fileID, path string) error 
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return errors.New("create Telegram voice download request failed")
+		return errors.New("create Telegram download request failed")
 	}
 	response, err := a.voiceFiles.Do(request)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errors.New("Telegram voice download failed")
+		return errors.New("Telegram download failed")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("Telegram voice download: HTTP %d", response.StatusCode)
+		return fmt.Errorf("Telegram download: HTTP %d", response.StatusCode)
 	}
-	if response.ContentLength > maxVoiceBytes {
-		return errVoiceTooLarge
+	if response.ContentLength > limit {
+		return errTelegramFileTooLarge
 	}
-	return saveVoiceSample(ctx, response.Body, path)
+	return saveTelegramFile(ctx, response.Body, path, limit)
 }
 
 // Local Bot API servers return absolute paths, without a /file HTTP endpoint. The
 // read-only shared directory is restricted to this bot's token, and os.Root prevents
 // symlinks from escaping it. Never include these paths (which contain the token) in errors.
-func (a *app) copyLocalVoiceFile(ctx context.Context, filePath, destination string) error {
+func (a *app) copyLocalTelegramFile(ctx context.Context, filePath, destination string, limit int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -313,15 +317,15 @@ func (a *app) copyLocalVoiceFile(ctx context.Context, filePath, destination stri
 	}
 	token := a.bot.Token
 	if token == "" || token == "." || token == ".." || strings.ContainsAny(token, "/\\\x00\r\n") {
-		return errors.New("invalid Telegram voice file path")
+		return errors.New("invalid Telegram file path")
 	}
 	base := filepath.Join(a.cfg.TelegramFileDir, token)
 	if !filepath.IsAbs(filePath) || filepath.Clean(filePath) != filePath {
-		return errors.New("invalid Telegram voice file path")
+		return errors.New("invalid Telegram file path")
 	}
 	relative, err := filepath.Rel(base, filePath)
 	if err != nil || !filepath.IsLocal(relative) || relative == "." {
-		return errors.New("invalid Telegram voice file path")
+		return errors.New("invalid Telegram file path")
 	}
 	root, err := os.OpenRoot(base)
 	if err != nil {
@@ -332,36 +336,36 @@ func (a *app) copyLocalVoiceFile(ctx context.Context, filePath, destination stri
 	// hang a worker. Only regular files are accepted below.
 	input, err := root.OpenFile(relative, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return errors.New("open local Telegram voice sample failed")
+		return errors.New("open local Telegram sample failed")
 	}
 	defer input.Close()
 	info, err := input.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		return errInvalidVoiceAudio
 	}
-	if info.Size() > maxVoiceBytes {
-		return errVoiceTooLarge
+	if info.Size() > limit {
+		return errTelegramFileTooLarge
 	}
-	return saveVoiceSample(ctx, input, destination)
+	return saveTelegramFile(ctx, input, destination, limit)
 }
 
-func saveVoiceSample(ctx context.Context, input io.Reader, path string) error {
+func saveTelegramFile(ctx context.Context, input io.Reader, path string, limit int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return errors.New("create voice sample file failed")
+		return errors.New("create Telegram file failed")
 	}
-	n, copyErr := io.Copy(output, io.LimitReader(input, maxVoiceBytes+1))
+	n, copyErr := io.Copy(output, io.LimitReader(archiveReader{ctx: ctx, Reader: input}, limit+1))
 	closeErr := output.Close()
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case n > maxVoiceBytes:
-		return errVoiceTooLarge
+	case n > limit:
+		return errTelegramFileTooLarge
 	case copyErr != nil || closeErr != nil:
-		return errors.New("save Telegram voice sample failed")
+		return errors.New("save Telegram sample failed")
 	case n == 0:
 		return errInvalidVoiceAudio
 	}
@@ -369,7 +373,7 @@ func saveVoiceSample(ctx context.Context, input io.Reader, path string) error {
 }
 
 // Relative cloud/proxy paths stay on the configured server. Absolute local Bot API
-// paths go through copyLocalVoiceFile instead.
+// paths go through copyLocalTelegramFile instead.
 func voiceFileURL(apiURL, token, filePath string) (string, error) {
 	if filePath == "" || strings.Contains(filePath, "://") || strings.ContainsAny(filePath, "\\\x00\r\n?#") || strings.HasPrefix(filePath, "/") {
 		return "", errors.New("invalid Telegram voice file path")

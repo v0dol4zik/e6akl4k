@@ -22,6 +22,8 @@ The bot downloads tracks directly from supported sources, including Newgrounds a
 
 The bot supports albums, playlists, inline search, MP3, FLAC, M4A, OGG, download history, Telegram file caching, and tracklist and cover export. Last.fm lists are available when the operator configures a working [API key](docs/configuration.md).
 
+To edit a track, reply to it in private with `/edit New title`. Send `/edit` on its own for guided title, artist and album editing. The bot returns a separate copy with the new tags and the original audio.
+
 Send a voice message with 5-20 seconds of music playing in the private chat: the bot will recognize the song through Shazam and send the full track as MP3 320. Recordings of 3 to 60 seconds and up to 2 MiB are accepted. If the YouTube match is uncertain, the bot will offer versions to choose from. Docker includes recognition support; [native setup](docs/configuration.md#music-recognition) uses Python and `requirements-shazam.txt`, with no Shazam API key.
 
 Try an existing instance: [@e6akl4k_bot](https://t.me/e6akl4k_bot)
@@ -59,6 +61,8 @@ git pull --ff-only origin main
 Бот скачивает треки напрямую с поддерживаемых сервисов, включая Newgrounds и Яндекс Музыку. Для Яндекс Музыки нужна действующая сессия. Открытые видео и клипы VK работают без cookies. Если VK требует входа, бот может использовать [сессию VK Музыки](docs/deployment.md#vk-video-and-clips), когда разрешены скачивание и репост. По ссылкам Spotify, Apple Music, Deezer и Tidal бот ищет подходящие треки на YouTube.
 
 Бот поддерживает альбомы, плейлисты, inline-поиск, MP3, FLAC, M4A, OGG, историю загрузок, кэш Telegram, экспорт треклистов и обложек. Списки Last.fm доступны, если администратор настроил рабочий [ключ API](docs/configuration.md).
+
+Чтобы поменять название внутри файла, ответь на трек в личке командой `/edit Новое название`. Команда `/edit` без аргументов поможет изменить название, исполнителя и альбом по шагам. Бот вернёт отдельную копию без перекодирования.
 
 Отправь в личный чат голосовое с 5-20 секундами звучащей музыки: бот распознает песню через Shazam и пришлёт полный трек в MP3 320. Принимаются записи от 3 до 60 секунд размером до 2 МиБ. Если совпадение на YouTube сомнительное, бот предложит выбрать версию. В Docker всё уже установлено; для [нативного запуска](docs/configuration.md#music-recognition) нужны Python и `requirements-shazam.txt`, ключ Shazam не требуется.
 

@@ -17,3 +17,6 @@ var MP3Bitrate []byte
 
 //go:embed shazam/shazam_recognize.py
 var Shazam string
+
+//go:embed metadata/edit.py
+var EditTags string

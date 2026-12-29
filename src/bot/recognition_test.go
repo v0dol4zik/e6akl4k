@@ -358,8 +358,8 @@ func TestVoiceFileDownloadEnforcesActualByteLimit(t *testing.T) {
 		status int
 		want   error
 	}{
-		{"metadata size", maxVoiceBytes + 1, "small", 200, errVoiceTooLarge},
-		{"stream size", 0, strings.Repeat("x", maxVoiceBytes+1), 200, errVoiceTooLarge},
+		{"metadata size", maxVoiceBytes + 1, "small", 200, errTelegramFileTooLarge},
+		{"stream size", 0, strings.Repeat("x", maxVoiceBytes+1), 200, errTelegramFileTooLarge},
 		{"empty", 0, "", 200, errInvalidVoiceAudio},
 		{"server error", 0, "unavailable", 503, nil},
 	}
@@ -466,14 +466,14 @@ func TestLocalVoiceFileRejectsEscapesAndInvalidFiles(t *testing.T) {
 		{"directory symlink", filepath.Join(linkDir, filepath.Base(outside)), nil},
 		{"directory", filepath.Join(base, "voice"), errInvalidVoiceAudio},
 		{"fifo", fifo, errInvalidVoiceAudio},
-		{"oversized", large, errVoiceTooLarge},
+		{"oversized", large, errTelegramFileTooLarge},
 		{"empty", empty, errInvalidVoiceAudio},
 		{"missing", filepath.Join(base, "voice", "missing.oga"), nil},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
 			destination := filepath.Join(t.TempDir(), "sample")
-			err := a.copyLocalVoiceFile(a.ctx, tt.path, destination)
+			err := a.copyLocalTelegramFile(a.ctx, tt.path, destination, maxVoiceBytes)
 			if err == nil || (tt.want != nil && !errors.Is(err, tt.want)) {
 				t.Fatalf("local sample error=%v want=%v", err, tt.want)
 			}
@@ -487,11 +487,11 @@ func TestLocalVoiceFileRejectsEscapesAndInvalidFiles(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(a.ctx)
 	cancel()
-	if err := a.copyLocalVoiceFile(ctx, empty, filepath.Join(t.TempDir(), "sample")); !errors.Is(err, context.Canceled) {
+	if err := a.copyLocalTelegramFile(ctx, empty, filepath.Join(t.TempDir(), "sample"), maxVoiceBytes); !errors.Is(err, context.Canceled) {
 		t.Fatalf("local copy ignored cancellation: %v", err)
 	}
 	a.cfg.TelegramFileDir = ""
-	if err := a.copyLocalVoiceFile(a.ctx, empty, filepath.Join(t.TempDir(), "sample")); !errors.Is(err, errRecognitionUnavailable) {
+	if err := a.copyLocalTelegramFile(a.ctx, empty, filepath.Join(t.TempDir(), "sample"), maxVoiceBytes); !errors.Is(err, errRecognitionUnavailable) {
 		t.Fatalf("missing local directory error=%v", err)
 	}
 }

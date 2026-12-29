@@ -21,7 +21,7 @@ chmod 600 .env
 | `LASTFM_API_KEY` | empty | [Last.fm API key](https://www.last.fm/api/account/create) for linking profiles and fetching lists. Removing the key hides `/lastfm` from the menu and help. Existing links remain in SQLite until the user runs `/lastfm off` or taps the unlink button in an old menu. |
 | `SHAZAM_PYTHON` | `python3` (Docker: `/opt/shazam/bin/python`) | Python interpreter with `requirements-shazam.txt` installed for voice-message music recognition. No Shazam API key is needed. |
 | `TELEGRAM_API_URL` | empty | Base URL of a local Telegram Bot API server, such as `http://telegram-bot-api:8081`. Empty means the cloud Bot API. See [Files over 50 MB](#files-over-50-mb). |
-| `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
+| `TELEGRAM_FILE_DIR` | empty (Docker: `/var/lib/telegram-bot-api`) | Read-only local Bot API working directory for voice recognition and tag editing. Absolute `getFile` paths are confined to this bot's token subdirectory. Native installations must share that directory with read access. |
 | `YANDEX_SINGLE_PROXY` | empty | Optional override of `YANDEX_PROXY` for direct track links; albums and playlists keep the base route. |
 | `YANDEX_FALLBACK_PROXY` | empty | Optional alternate proxy for single-track previews and downloads; tried once on a transient connection error, HTTP 451, or a slow primary transfer. |
 | `YANDEX_PROXY` | empty | `socks5h://`, `socks5://`, `http://`, or `https://` proxy for Yandex Music requests, including single-track media downloads. See [Yandex Music outside the CIS](#yandex-music-outside-the-cis). |
@@ -290,6 +290,12 @@ Administrators post notices with `/msgall <text>` to every user the bot knows an
 Both `/msgall` and `/msg` check the recipient’s current notification setting before every text or copy attempt, including retries after a Telegram rate limit. A missing profile or muted notifications mean no delivery. A failed check also stops delivery; checking never creates a profile. Opting out cannot recall a request already submitted to Telegram. `/msg` reports details only in the administrator’s private chat. The audit records confirmed `/msg` deliveries and the start of each confirmed broadcast.
 
 Every notice carries a button that mutes further notices; users can also switch them with `/notify`, `/notify on`, and `/notify off`. The setting is stored in SQLite.
+
+## Track tags
+
+In a private chat, reply to an audio message or a supported document with `/edit New title`. Alternatively, send `/edit` and reply to the prompts. The three lines are title, artist and album. Use `-` to skip a field. Each field accepts up to 200 characters. Only the latest prompt per user is active and expires after 15 minutes or a restart.
+
+The Docker image already provides Mutagen. For native installations, make sure `python3 -I -c "import mutagen"` works in the bot environment. Editing uses a private temporary copy and the normal download worker and disk limits. The cloud download limit for the editor is 20 MiB. Local Bot API deployments use the configured file limit. Edited copies bypass the shared track cache.
 
 ## Music recognition
 

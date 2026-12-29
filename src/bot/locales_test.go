@@ -57,11 +57,11 @@ func aHelpSectionsText(t *testing.T, app *app, lang string) string {
 func TestBotCommandsAreLocalized(t *testing.T) {
 	ru := botCommands("ru", false)
 	en := botCommands("en", false)
-	if len(ru) != 9 || len(en) != 9 || ru[1].Description == en[1].Description || ru[3].Command != "settings" || ru[4].Command != "history" || ru[5].Command != "export" || ru[6].Command != "cover" || ru[7].Command != "notify" || ru[8].Command != "id" {
+	if len(ru) != 10 || len(en) != 10 || ru[1].Description == en[1].Description || ru[3].Command != "settings" || ru[4].Command != "history" || ru[5].Command != "export" || ru[6].Command != "cover" || ru[7].Command != "edit" || ru[8].Command != "notify" || ru[9].Command != "id" {
 		t.Fatalf("unexpected localized commands: ru=%#v en=%#v", ru, en)
 	}
 	lastfm := botCommands("en", true)
-	if len(lastfm) != 10 || lastfm[7].Command != "lastfm" || !reflect.DeepEqual(lastfm[:7], en[:7]) || !reflect.DeepEqual(lastfm[8:], en[7:]) {
+	if len(lastfm) != 11 || lastfm[8].Command != "lastfm" || !reflect.DeepEqual(lastfm[:8], en[:8]) || !reflect.DeepEqual(lastfm[9:], en[8:]) {
 		t.Fatalf("/lastfm must be listed before /notify only when configured: %#v", lastfm)
 	}
 	for _, commands := range [][]tgbotapi.BotCommand{ru, en, lastfm, botCommands("ru", true)} {

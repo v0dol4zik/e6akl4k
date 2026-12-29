@@ -452,6 +452,7 @@ func botCommands(lang string, lastfm bool) []tgbotapi.BotCommand {
 		{Command: "history", Description: locale.Text("command_history", lang)},
 		{Command: "export", Description: locale.Text("command_export", lang)},
 		{Command: "cover", Description: locale.Text("command_cover", lang)},
+		{Command: "edit", Description: locale.Text("command_edit", lang)},
 	}
 	if lastfm {
 		commands = append(commands, tgbotapi.BotCommand{Command: "lastfm", Description: locale.Text("command_lastfm", lang)})

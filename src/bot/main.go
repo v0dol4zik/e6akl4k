@@ -130,6 +130,7 @@ type app struct {
 	langMu       sync.Mutex
 	userLang     fifoCache[int64, languagePreference]
 	userPref     fifoCache[int64, userPreference]
+	tagPrompts   fifoCache[int64, tagPrompt]
 	urls         map[string]pendingURL
 	urlOrder     []string
 	active       map[string]activeDownload
@@ -253,7 +254,7 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		if a.handleAdminCommand(message) {
 			return
 		}
-		if !message.Chat.IsPrivate() && (message.Command() == "history" || message.Command() == "lastfm") {
+		if !message.Chat.IsPrivate() && (message.Command() == "history" || message.Command() == "lastfm" || message.Command() == "edit") {
 			a.sendText(message.Chat.ID, locale.Text("personal_private_only", lang), "", nil)
 			return
 		}
@@ -267,6 +268,8 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 			a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
 		case "settings":
 			a.sendText(message.Chat.ID, a.settingsText(userID, lang), "HTML", settingsKeyboard(lang))
+		case "edit":
+			a.startTagEdit(message, lang)
 		case "history":
 			a.sendHistory(message.Chat.ID, userID, lang)
 		case "export", "cover":
@@ -281,6 +284,9 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 		if handled {
 			return
 		}
+	}
+	if message.Chat.IsPrivate() && a.continueTagEdit(message, lang) {
+		return
 	}
 	if message.Voice != nil && message.Chat.IsPrivate() {
 		a.handleVoiceRecognition(message)
