@@ -5,31 +5,36 @@ import (
 	"sync"
 )
 
-type flightCall struct {
+type flightCall[T any] struct {
 	done   chan struct{}
-	value  cachedAudio
+	value  T
 	err    error
 	refs   int
 	cancel context.CancelFunc
 }
 
-type flightGroup struct {
+// sharedFlights keeps a job alive while any recipient still needs its result.
+// The result is shared; callers must not mutate it.
+type sharedFlights[T any] struct {
 	mu sync.Mutex
-	m  map[string]*flightCall
+	m  map[string]*flightCall[T]
 }
 
-func (g *flightGroup) doContext(ctx context.Context, key string, fn func(context.Context) (cachedAudio, error)) (cachedAudio, error) {
+type flightGroup = sharedFlights[cachedAudio]
+
+func (g *sharedFlights[T]) doContext(ctx context.Context, key string, fn func(context.Context) (T, error)) (T, error) {
+	var zero T
 	if err := ctx.Err(); err != nil {
-		return cachedAudio{}, err
+		return zero, err
 	}
 	g.mu.Lock()
 	if g.m == nil {
-		g.m = make(map[string]*flightCall)
+		g.m = make(map[string]*flightCall[T])
 	}
 	call := g.m[key]
 	if call == nil {
 		workCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-		call = &flightCall{done: make(chan struct{}), cancel: cancel}
+		call = &flightCall[T]{done: make(chan struct{}), cancel: cancel}
 		g.m[key] = call
 		go func() {
 			call.value, call.err = fn(workCtx)
@@ -63,6 +68,6 @@ func (g *flightGroup) doContext(ctx context.Context, key string, fn func(context
 	case <-call.done:
 		return call.value, call.err
 	case <-ctx.Done():
-		return cachedAudio{}, ctx.Err()
+		return zero, ctx.Err()
 	}
 }

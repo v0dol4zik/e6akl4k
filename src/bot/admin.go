@@ -447,7 +447,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		a.sendText(message.Chat.ID, locale.Text("perf_none", lang), "", nil)
 		return
 	}
-	rows, err := a.store.db.QueryContext(a.ctx, `SELECT stage,elapsed_ms,ok,entry_point,format,quality,coalesce(cache_hit,0),track_count
+	rows, err := a.store.db.QueryContext(a.ctx, `SELECT stage,elapsed_ms,ok,entry_point,format,quality,coalesce(cache_hit,0),track_count,mode
  FROM media_stage_samples WHERE trace_id=? AND trace_id<>'' ORDER BY id DESC`, trace)
 	if err != nil {
 		a.adminStoreError(message, err)
@@ -455,14 +455,14 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	}
 	defer rows.Close()
 	var header string
-	var cached, failed, previous, multi bool
+	var cached, searchCached, failed, previous, multi bool
 	elapsed := map[string]time.Duration{}
 	for rows.Next() {
-		var stage, entry, format, quality string
+		var stage, entry, format, quality, mode string
 		var ms int64
 		var tracks int
 		var ok, hit bool
-		if err = rows.Scan(&stage, &ms, &ok, &entry, &format, &quality, &hit, &tracks); err != nil {
+		if err = rows.Scan(&stage, &ms, &ok, &entry, &format, &quality, &hit, &tracks, &mode); err != nil {
 			break
 		}
 		if stage == "request_processing" {
@@ -476,6 +476,9 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		}
 		if header == "" || previous && stage != "search_results" {
 			continue
+		}
+		if stage == "search_lookup" && mode == "search_cache" {
+			searchCached = true
 		}
 		elapsed[stage] += time.Duration(ms) * time.Millisecond
 		cached = cached || hit && ok
@@ -507,6 +510,9 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	}
 	for _, stage := range stages {
 		if d, ok := elapsed[stage]; ok {
+			if stage == "search_lookup" && searchCached {
+				stage = "search_cached"
+			}
 			lines = append(lines, locale.Text("perf_"+stage, lang)+" · "+shortDuration(d))
 		}
 	}

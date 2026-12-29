@@ -178,6 +178,7 @@ var texts = map[string]map[string]string{
 	"perf_failed":                    {"ru": "запрос не завершён успешно", "en": "request failed"},
 	"perf_none":                      {"ru": "пока нет замеров твоих запросов после запуска бота.", "en": "no timings for your requests since startup yet."},
 	"perf_search_results":            {"ru": "до показа результатов", "en": "time to search results"},
+	"perf_search_cached":             {"ru": "поиск из кэша", "en": "cached search"},
 	"perf_search_lookup":             {"ru": "поиск", "en": "search"},
 	"perf_selection_to_delivery":     {"ru": "от последнего выбора до выдачи", "en": "last choice to delivery"},
 	"perf_choice_wait":               {"ru": "ожидание выбора", "en": "waiting for choice"},
