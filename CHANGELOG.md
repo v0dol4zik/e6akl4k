@@ -6,6 +6,10 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ## [Unreleased]
 
+### Upgrade
+
+- SQLite schema 3 adds timing and correlation fields for media requests. Back up the database before upgrading. Keep a rollback image that supports schema 3.
+
 ### Fixed
 
 - Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.

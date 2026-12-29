@@ -160,3 +160,25 @@ BEGIN SELECT RAISE(ABORT,'repair interrupted'); END;`)
 	checkMigrationValue(t, db, `SELECT file_id FROM audio_cache WHERE cache_key='vk_music:old'`, "legacy-file")
 	checkMigrationValue(t, db, `SELECT count(*) FROM audio_cache`, 2)
 }
+
+func TestSchemaTraceUpgradeFromV2(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	s, err := openStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	// Recreate the metrics table as it was before trace support.
+	_, err = s.db.Exec(`DROP TABLE media_stage_samples;
+ CREATE TABLE media_stage_samples(id INTEGER PRIMARY KEY,stage TEXT NOT NULL,source TEXT NOT NULL,elapsed_ms INTEGER NOT NULL,size_bytes INTEGER NOT NULL,ok INTEGER NOT NULL,mode TEXT NOT NULL,format TEXT NOT NULL,quality TEXT NOT NULL,created_at INTEGER NOT NULL);
+ INSERT INTO media_stage_samples VALUES(1,'source_probe','youtube',1100,0,1,'single','mp3','best',123);
+ PRAGMA user_version=2;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.migrate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	checkMigrationValue(t, s.db, "SELECT elapsed_ms FROM media_stage_samples WHERE trace_id='' AND entry_point='' AND cache_hit IS NULL", 1100)
+	checkMigrationValue(t, s.db, "PRAGMA integrity_check", "ok")
+}

@@ -11,6 +11,7 @@ import (
 var schemaMigrations = [...]func(context.Context, *sql.Tx) error{
 	migrateLegacySchema, // v1
 	indexUsernameExpiry, // v2
+	addMediaTrace,       // v3
 }
 
 func (s *store) migrate(ctx context.Context) error {
@@ -207,6 +208,31 @@ CREATE INDEX IF NOT EXISTS audio_cache_updated_at ON audio_cache(updated_at);
 	_, err = tx.ExecContext(ctx, `
 CREATE INDEX IF NOT EXISTS download_history_user_id ON download_history(user_id,id);
 CREATE INDEX IF NOT EXISTS telegram_updates_dispatch ON telegram_updates(status,priority,dispatched,update_id);`)
+	return err
+}
+
+// The previous binary can keep writing rows using defaults. Deploy this
+// schema step before enabling traced writes so the rollback image knows v3.
+func addMediaTrace(ctx context.Context, tx *sql.Tx) error {
+	for _, c := range []struct{ table, name, decl string }{
+		{"telegram_updates", "received_at_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_stage_samples", "trace_id", "TEXT NOT NULL DEFAULT ''"},
+		{"media_stage_samples", "entry_point", "TEXT NOT NULL DEFAULT ''"},
+		{"media_stage_samples", "cache_hit", "INTEGER"},
+		{"media_stage_samples", "track_count", "INTEGER NOT NULL DEFAULT 0"},
+		{"media_stage_samples", "duration_group", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var present bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=? COLLATE NOCASE)`, c.table, c.name).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.name+" "+c.decl); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS media_stage_trace ON media_stage_samples(trace_id,id) WHERE trace_id<>''`)
 	return err
 }
 

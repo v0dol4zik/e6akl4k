@@ -131,6 +131,8 @@ Keep a verified pre-upgrade backup before starting a new image. The bot reads
 `PRAGMA user_version` at startup. Version 0 covers new and pre-versioning
 installations, including partially applied legacy column additions. Step 1
 imports that schema; step 2 indexes the expiry time of observed Telegram names.
+Step 3 adds the local receipt time for updates and anonymous request fields to
+media stage samples. Keep a version 3 compatible rollback image when upgrading.
 Pending steps, version changes and legacy cache repair markers commit in one
 transaction. A failed upgrade rolls back; fix the reported cause before retrying.
 The bot rejects unsupported schema versions. Do not edit `user_version` by hand.
