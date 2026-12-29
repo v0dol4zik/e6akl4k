@@ -11,15 +11,18 @@ import (
 )
 
 type mediaStageSample struct {
-	Stage     string
-	Source    string
-	ElapsedMS int64
-	SizeBytes int64
-	OK        bool
-	Mode      string
-	Format    string
-	Quality   string
-	CreatedAt time.Time
+	TraceID, EntryPoint, DurationGroup string
+	TrackCount                         int
+	CacheHit                           *bool
+	Stage                              string
+	Source                             string
+	ElapsedMS                          int64
+	SizeBytes                          int64
+	OK                                 bool
+	Mode                               string
+	Format                             string
+	Quality                            string
+	CreatedAt                          time.Time
 }
 
 type stagePerformance struct {
@@ -68,7 +71,10 @@ func logMediaStage(stage, source string, started time.Time, size int64, ok bool,
 }
 
 func logMediaStageContext(ctx context.Context, stage, source string, started time.Time, size int64, ok bool, extra ...any) {
-	elapsed := time.Since(started)
+	logMediaElapsed(ctx, stage, source, time.Since(started), size, ok, extra...)
+}
+
+func logMediaElapsed(ctx context.Context, stage, source string, elapsed time.Duration, size int64, ok bool, extra ...any) {
 	attributes := []any{
 		"stage", stage,
 		"source", source,
@@ -86,6 +92,10 @@ func logMediaStageContext(ctx context.Context, stage, source string, started tim
 		key, _ := extra[index].(string)
 		value, _ := extra[index+1].(string)
 		switch key {
+		case "cache_hit":
+			if hit, valid := extra[index+1].(bool); valid {
+				sample.CacheHit = &hit
+			}
 		case "mode":
 			sample.Mode = value
 		case "format":
@@ -96,7 +106,12 @@ func logMediaStageContext(ctx context.Context, stage, source string, started tim
 	}
 	attributes = append(attributes, extra...)
 	if operation := mediaOperationFromContext(ctx); operation != nil {
-		attributes = append(attributes, "trace_id", operation.id, "request_mode", operation.mode)
+		sample.TraceID, sample.EntryPoint = operation.id, operation.entry
+		sample.TrackCount, sample.DurationGroup = operation.tracks, operation.durationGroup
+		attributes = append(attributes, "trace_id", operation.id, "request_mode", operation.mode, "entry_point", operation.entry)
+		if sample.TrackCount > 0 {
+			attributes = append(attributes, "track_count", sample.TrackCount, "duration_group", sample.DurationGroup)
+		}
 		if sample.Mode == "" {
 			sample.Mode = operation.mode
 			attributes = append(attributes, "mode", sample.Mode)
@@ -121,8 +136,8 @@ func logMediaStageContext(ctx context.Context, stage, source string, started tim
 }
 
 func (s *store) recordMediaStage(ctx context.Context, sample mediaStageSample) {
-	_, _ = s.db.ExecContext(ctx, `INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		sample.Stage, sample.Source, sample.ElapsedMS, sample.SizeBytes, sample.OK, sample.Mode, sample.Format, sample.Quality, sample.CreatedAt.Unix())
+	_, _ = s.db.ExecContext(ctx, `INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at,trace_id,entry_point,cache_hit,track_count,duration_group) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		sample.Stage, sample.Source, sample.ElapsedMS, sample.SizeBytes, sample.OK, sample.Mode, sample.Format, sample.Quality, sample.CreatedAt.Unix(), sample.TraceID, sample.EntryPoint, sample.CacheHit, sample.TrackCount, sample.DurationGroup)
 }
 
 // mediaPerformance aggregates the last hour (or any window) of stage samples

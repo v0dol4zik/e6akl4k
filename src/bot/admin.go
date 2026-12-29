@@ -365,8 +365,11 @@ func (a *app) handleAdminPerf(message *tgbotapi.Message) {
 		window, label = time.Hour, "1h"
 	case "7d":
 		window, label = 7*24*time.Hour, "7d"
+	case "last":
+		a.showLastPerf(message)
+		return
 	default:
-		a.sendText(message.Chat.ID, adminUsage(a.langOrDefault(message.From.ID), "/perf [1h|24h|7d]"), "HTML", nil)
+		a.sendText(message.Chat.ID, adminUsage(a.langOrDefault(message.From.ID), "/perf [last|1h|24h|7d]"), "HTML", nil)
 		return
 	}
 	rows, err := a.store.mediaPerformance(a.ctx, time.Now().Add(-window))
@@ -431,4 +434,81 @@ func shortDuration(value time.Duration) string {
 		return strconv.FormatInt(value.Milliseconds(), 10) + "ms"
 	}
 	return value.Truncate(100 * time.Millisecond).String()
+}
+
+// The requester's last completed attempt. For repeated selections from one
+// keyboard keep its initial results time but never sum separate deliveries.
+func (a *app) showLastPerf(message *tgbotapi.Message) {
+	lang := a.langOrDefault(message.From.ID)
+	a.mu.Lock()
+	trace, _ := a.lastTrace.get(message.From.ID)
+	a.mu.Unlock()
+	if trace == "" {
+		a.sendText(message.Chat.ID, locale.Text("perf_none", lang), "", nil)
+		return
+	}
+	rows, err := a.store.db.QueryContext(a.ctx, `SELECT stage,elapsed_ms,ok,entry_point,format,quality,coalesce(cache_hit,0),track_count
+ FROM media_stage_samples WHERE trace_id=? AND trace_id<>'' ORDER BY id DESC`, trace)
+	if err != nil {
+		a.adminStoreError(message, err)
+		return
+	}
+	defer rows.Close()
+	var header string
+	var cached, failed, previous, multi bool
+	elapsed := map[string]time.Duration{}
+	for rows.Next() {
+		var stage, entry, format, quality string
+		var ms int64
+		var tracks int
+		var ok, hit bool
+		if err = rows.Scan(&stage, &ms, &ok, &entry, &format, &quality, &hit, &tracks); err != nil {
+			break
+		}
+		if stage == "request_processing" {
+			if header != "" {
+				previous = true
+				continue
+			}
+			header = locale.Text("perf_last", lang, "entry", html.EscapeString(entry), "format", html.EscapeString(format), "quality", html.EscapeString(quality))
+			failed = !ok
+			multi = tracks > 1
+		}
+		if header == "" || previous && stage != "search_results" {
+			continue
+		}
+		elapsed[stage] += time.Duration(ms) * time.Millisecond
+		cached = cached || hit && ok
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		a.adminStoreError(message, err)
+		return
+	}
+	if header == "" {
+		a.sendText(message.Chat.ID, locale.Text("perf_none", lang), "", nil)
+		return
+	}
+	lines := []string{header}
+	if failed {
+		lines = append(lines, locale.Text("perf_failed", lang))
+	}
+	if cached && !multi {
+		lines = append(lines, locale.Text("perf_cached", lang))
+	}
+	// Parallel tracks overlap. Their summed CPU and network durations would
+	// overstate wall time, so report only milestones for collections.
+	stages := []string{"search_results", "choice_wait", "selection_to_delivery", "request_first_delivery", "first_delivery_processing", "request_total", "request_processing"}
+	if !multi {
+		stages = append(stages, "dispatch_queue", "lookup_queue", "voice_recognition", "search_lookup", "download_queue", "source_probe", "source_extract", "source_transfer", "source_postprocess", "telegram_upload", "telegram_file_id_send")
+	}
+	for _, stage := range stages {
+		if d, ok := elapsed[stage]; ok {
+			lines = append(lines, locale.Text("perf_"+stage, lang)+" · "+shortDuration(d))
+		}
+	}
+	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
 }

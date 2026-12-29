@@ -15,7 +15,7 @@ func TestUpdateDispatcherPreservesUserOrder(t *testing.T) {
 	dispatcher := newUpdateDispatcher(4)
 	first := tgbotapi.Update{UpdateID: 1, Message: &tgbotapi.Message{From: &tgbotapi.User{ID: 42}}}
 	second := tgbotapi.Update{UpdateID: 2, CallbackQuery: &tgbotapi.CallbackQuery{From: &tgbotapi.User{ID: 42}}}
-	if !dispatcher.submit(context.Background(), first, nil) || !dispatcher.submit(context.Background(), second, nil) {
+	if !dispatcher.submit(context.Background(), dispatchJob{update: first}) || !dispatcher.submit(context.Background(), dispatchJob{update: second}) {
 		t.Fatal("submit rejected")
 	}
 	key, job, ok := dispatcher.take()
@@ -60,12 +60,12 @@ func TestPriorityCancelBypassesBusyWorkerAndFullQueue(t *testing.T) {
 	regular := func(id int) tgbotapi.Update {
 		return tgbotapi.Update{UpdateID: id, Message: &tgbotapi.Message{From: &tgbotapi.User{ID: 42}}}
 	}
-	if !dispatcher.submit(ctx, regular(1), nil) {
+	if !dispatcher.submit(ctx, dispatchJob{update: regular(1)}) {
 		t.Fatal("submit active")
 	}
 	key, _, _ := dispatcher.take()
 	defer dispatcher.done(key)
-	if !dispatcher.submit(ctx, regular(2), nil) {
+	if !dispatcher.submit(ctx, dispatchJob{update: regular(2)}) {
 		t.Fatal("submit buffered")
 	}
 	if _, err := state.persistUpdate(ctx, regular(3)); err != nil {
@@ -74,7 +74,7 @@ func TestPriorityCancelBypassesBusyWorkerAndFullQueue(t *testing.T) {
 	attempted, normalDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(normalDone)
-		feedPersistedUpdates(ctx, state, false, nil, func(u tgbotapi.Update) bool { close(attempted); return dispatcher.submit(ctx, u, nil) })
+		feedPersistedUpdates(ctx, state, false, nil, func(job dispatchJob) bool { close(attempted); return dispatcher.submit(ctx, job) })
 	}()
 	defer func() { stop(); <-normalDone }()
 	select {
@@ -90,7 +90,7 @@ func TestPriorityCancelBypassesBusyWorkerAndFullQueue(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		feedPersistedUpdates(ctx, state, true, nil, func(u tgbotapi.Update) bool { cancelled <- u.UpdateID; return false })
+		feedPersistedUpdates(ctx, state, true, nil, func(job dispatchJob) bool { cancelled <- job.update.UpdateID; return false })
 	}()
 	defer func() { stop(); <-done }()
 	select {
@@ -159,7 +159,7 @@ func TestPriorityCancelBoundsStalledFeedback(t *testing.T) {
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			feedPersistedUpdates(ctx, h.state, true, nil, func(u tgbotapi.Update) bool { h.app.handleUpdate(u); return true })
+			feedPersistedUpdates(ctx, h.state, true, nil, func(job dispatchJob) bool { h.app.handleJob(job); return true })
 		}()
 		defer func() { stop(); close(release); <-done }()
 		select {
@@ -176,4 +176,9 @@ func TestPriorityCancelBoundsStalledFeedback(t *testing.T) {
 			t.Fatalf("second cancellation was blocked by the first %s", stalled)
 		}
 	})
+}
+
+func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (tgbotapi.Update, bool, error) {
+	job, ok, err := s.takeDispatchJob(ctx, priority)
+	return job.update, ok, err
 }

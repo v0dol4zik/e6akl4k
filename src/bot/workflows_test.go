@@ -401,7 +401,7 @@ printf '%s' '{"entries":[{"id":"youtube-id","title":"Track","uploader":"Artist",
 			cfg := config{DownloadWorkers: 1, DownloadQueueSize: 1, LookupWorkers: 1, LookupQueueSize: 1, RateLimit: 5, RateWindow: time.Minute, CacheTTL: time.Hour}
 			app := newAppWithServices(context.Background(), bot, dl, state, cfg)
 			status := &tgbotapi.Message{MessageID: 1, Chat: &tgbotapi.Chat{ID: 10, Type: "private"}}
-			app.presentSearchResults(10, 10, "Artist Track", "en", status, tc.resolved, 185)
+			app.presentSearchResults(newMediaOperation("single"), 10, 10, "Artist Track", "en", status, tc.resolved, 185)
 
 			mu.Lock()
 			got := append([]string(nil), texts...)

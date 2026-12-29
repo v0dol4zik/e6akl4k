@@ -29,7 +29,7 @@ func (a *app) handleIncomingURL(message *tgbotapi.Message, rawURL, lang string) 
 // openURL previews a link and offers the format keyboard, or starts a single track right away
 // with the given format (the error report buttons) or the user's default format.
 func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality string) {
-	operation := newMediaOperation("single")
+	operation := a.currentTiming(message.From.ID).begin("single", "link")
 	status := a.sendText(message.Chat.ID, locale.Text("analyzing", lang), "HTML", nil)
 	ctx, cancel := context.WithTimeout(a.ctx, 45*time.Second)
 	ctx = withMediaOperation(ctx, operation)
@@ -60,7 +60,7 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 				result, handled, collectionErr := musicServiceTracklist(ctx, rawURL, true)
 				release()
 				if !a.finishLookupStop(ctx, message.Chat.ID, status, lang, collectionErr) {
-					a.presentMusicCollection(message, rawURL, kind, result, handled, collectionErr, status, lang)
+					a.presentMusicCollection(operation, message, rawURL, kind, result, handled, collectionErr, status, lang)
 				}
 				return
 			}
@@ -81,13 +81,12 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 		return
 	}
 	if requiresMusicResolution(rawURL) {
-		a.presentSearchResults(message.Chat.ID, message.From.ID, musicSearchQuery(preview), lang, status, true, preview.DurationSeconds)
+		a.presentSearchResults(operation, message.Chat.ID, message.From.ID, musicSearchQuery(preview), lang, status, true, preview.DurationSeconds)
 		return
 	}
 	if preview.IsPlaylist {
 		operation.mode = "playlist"
 	}
-	operation.readyAt = time.Now()
 	key, err := a.storeURL(pendingURL{URL: rawURL, ChatID: message.Chat.ID, UserID: message.From.ID, Preview: preview, operation: operation})
 	if err != nil {
 		log.Printf("save pending URL: %v", err)
@@ -112,14 +111,7 @@ func (a *app) openURL(message *tgbotapi.Message, rawURL, lang, format, quality s
 	} else {
 		keyboard = formatKeyboard(key, lang)
 	}
-	if status != nil {
-		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *keyboard)
-		edit.ParseMode = "HTML"
-		if _, err := telegram.Send(a.bot, edit); err == nil {
-			return
-		}
-	}
-	a.sendText(message.Chat.ID, text, "HTML", keyboard)
+	a.showChoiceKeyboard(message.Chat.ID, status, text, keyboard, key)
 }
 
 // previewErrorText explains a failed link preview; a geo-blocked service and a link that led to
@@ -137,7 +129,7 @@ func previewErrorText(rawURL string, err error, lang string) string {
 // presentMusicCollection answers a playlist, album or artist link of a metadata-only service.
 // A readable tracklist (Deezer, Yandex Music) is offered in ranges, and every selected track is
 // then searched on YouTube and downloaded; a collection without one gets a hint.
-func (a *app) presentMusicCollection(message *tgbotapi.Message, rawURL, kind string, result exportResult, handled bool, err error, status *tgbotapi.Message, lang string) {
+func (a *app) presentMusicCollection(operation *mediaOperation, message *tgbotapi.Message, rawURL, kind string, result exportResult, handled bool, err error, status *tgbotapi.Message, lang string) {
 	chatID, userID := message.Chat.ID, message.From.ID
 	service := musicServiceName(rawURL, lang)
 	notice := locale.Text("music_collection", lang, "kind", locale.Text("collection_kind_"+kind, lang), "service", service)
@@ -157,7 +149,8 @@ func (a *app) presentMusicCollection(message *tgbotapi.Message, rawURL, kind str
 	}
 	// Only the tracks read from the service can be searched, so a capped list counts those.
 	preview := mediaPreview{URL: rawURL, Title: result.Name, TrackCount: len(result.Tracks), IsPlaylist: true, Tracks: result.Tracks, Extractor: tracklistExtractor}
-	key, keyErr := a.storeURL(pendingURL{URL: rawURL, ChatID: chatID, UserID: userID, Preview: preview})
+	operation.mode = "playlist"
+	key, keyErr := a.storeURL(pendingURL{URL: rawURL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation})
 	if keyErr != nil {
 		log.Printf("save pending URL: %v", keyErr)
 		a.replaceStatusText(chatID, status, notice+"\n"+locale.Text("music_collection_hint", lang))
@@ -168,14 +161,7 @@ func (a *app) presentMusicCollection(message *tgbotapi.Message, rawURL, kind str
 	lines = append(lines, locale.Text("preview_tracks", lang, "count", strconv.Itoa(preview.TrackCount)), "", search, locale.Text("choose_range", lang))
 	markup := rangeKeyboard(key, preview.TrackCount, a.cfg.MaxPlaylistTracks, lang)
 	text := strings.Join(lines, "\n")
-	if status != nil {
-		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *markup)
-		edit.ParseMode = "HTML"
-		if _, err := telegram.Send(a.bot, edit); err == nil {
-			return
-		}
-	}
-	a.sendText(chatID, text, "HTML", markup)
+	a.showChoiceKeyboard(chatID, status, text, markup, key)
 }
 
 // A stopped app leaves the update pending for recovery. A stopped lookup alone
@@ -211,13 +197,15 @@ func (a *app) handlePrivateSearch(message *tgbotapi.Message, query, lang string)
 		a.sendText(message.Chat.ID, locale.Text("search_too_short", lang), "", nil)
 		return
 	}
+	operation := a.currentTiming(message.From.ID).begin("single", "text")
 	status := a.sendText(message.Chat.ID, locale.Text("searching", lang), "HTML", nil)
-	a.presentSearchResults(message.Chat.ID, message.From.ID, query, lang, status, false, 0)
+	a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, status, false, 0)
 }
 
-func (a *app) presentSearchResults(chatID, userID int64, query, lang string, status *tgbotapi.Message, resolved bool, expectedDuration int) {
+func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int64, query, lang string, status *tgbotapi.Message, resolved bool, expectedDuration int) {
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 	defer cancel()
+	ctx = withMediaOperation(ctx, operation)
 	candidates, err := a.runRankedLookup(ctx, query, expectedDuration)
 	if a.finishLookupStop(ctx, chatID, status, lang, err) {
 		return
@@ -246,7 +234,7 @@ func (a *app) presentSearchResults(chatID, userID int64, query, lang string, sta
 			}
 		}
 		preview := mediaPreview{URL: item.URL, Title: item.Title, Artist: item.Artist, Duration: item.Duration, DurationSeconds: seconds, TrackCount: 1, SourceID: sourceID, Extractor: extractor}
-		key, keyErr := a.storeURL(pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview})
+		key, keyErr := a.storeURL(pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation})
 		if keyErr == nil {
 			keys = append(keys, key)
 		}
@@ -257,14 +245,24 @@ func (a *app) presentSearchResults(chatID, userID int64, query, lang string, sta
 	}
 	prefix := searchResultsHeader(resolved, lang)
 	keyboard := searchKeyboard(keys, candidates, lang)
+	shown := a.showChoiceKeyboard(chatID, status, prefix, keyboard, keys...)
+	logMediaStageContext(ctx, "search_results", "telegram", operation.started, 0, shown)
+}
+
+func (a *app) showChoiceKeyboard(chatID int64, status *tgbotapi.Message, text string, keyboard *tgbotapi.InlineKeyboardMarkup, keys ...string) bool {
 	if status != nil {
-		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, prefix, *keyboard)
+		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *keyboard)
 		edit.ParseMode = "HTML"
 		if _, err := telegram.Send(a.bot, edit); err == nil {
-			return
+			a.waitForChoice(keys...)
+			return true
 		}
 	}
-	a.sendText(chatID, prefix, "HTML", keyboard)
+	if a.sendText(chatID, text, "HTML", keyboard) == nil {
+		return false
+	}
+	a.waitForChoice(keys...)
+	return true
 }
 
 // searchResultsHeader picks the results caption for a fresh search or a resolved metadata link.
@@ -282,7 +280,7 @@ func (a *app) handleSearchPick(callback *tgbotapi.CallbackQuery) {
 		chatID = callback.Message.Chat.ID
 	}
 	lang := a.langOrDefault(callback.From.ID)
-	pending, ok := a.getURL(key, callback.From.ID, chatID)
+	pending, ok := a.selectURL(key, callback.From.ID, chatID)
 	if !ok {
 		a.sendText(callback.From.ID, locale.Text("action_unavailable", lang), "", nil)
 		return
@@ -291,7 +289,9 @@ func (a *app) handleSearchPick(callback *tgbotapi.CallbackQuery) {
 		a.startDownload(callback.From.ID, chatID, key, format, quality, lang, callback)
 		return
 	}
-	a.safeEdit(callback, previewText(pending.Preview, lang), "HTML", formatKeyboard(key, lang))
+	if a.safeEdit(callback, previewText(pending.Preview, lang), "HTML", formatKeyboard(key, lang)) != nil {
+		a.waitForChoice(key)
+	}
 }
 
 func (a *app) handleRangeChoice(callback *tgbotapi.CallbackQuery) {
@@ -327,6 +327,9 @@ func (a *app) handleRangeChoice(callback *tgbotapi.CallbackQuery) {
 	if !ok {
 		return
 	}
+	if _, ok = a.selectURL(parts[2], callback.From.ID, chatID); !ok {
+		return
+	}
 	pending, ok = a.setURLRange(parts[2], callback.From.ID, chatID, start, end)
 	if !ok {
 		return
@@ -336,7 +339,9 @@ func (a *app) handleRangeChoice(callback *tgbotapi.CallbackQuery) {
 		return
 	}
 	text := previewText(pending.Preview, lang) + "\n" + locale.Text("selected_range", lang, "start", strconv.Itoa(start), "end", strconv.Itoa(end))
-	a.safeEdit(callback, text, "HTML", formatKeyboard(parts[2], lang))
+	if a.safeEdit(callback, text, "HTML", formatKeyboard(parts[2], lang)) != nil {
+		a.waitForChoice(parts[2])
+	}
 }
 
 // playlistRange resolves a range button of a playlist with count tracks into its first and last
@@ -774,7 +779,7 @@ func (a *app) activeUserCount() int { a.mu.Lock(); defer a.mu.Unlock(); return l
 // handleIncomingBatch previews every link of a multi-link message and offers one format for all of them.
 // Playlists are rejected as a whole; links that fail to preview are listed and skipped.
 func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang string) {
-	operation := newMediaOperation("batch")
+	operation := a.currentTiming(message.From.ID).begin("batch", "links")
 	chatID, userID := message.Chat.ID, message.From.ID
 	if len(urls) > maxBatchLinks {
 		a.sendText(chatID, locale.Text("batch_limit", lang, "max", strconv.Itoa(maxBatchLinks)), "HTML", nil)
@@ -820,7 +825,6 @@ func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang
 		batchPreview.Estimated128 += preview.Estimated128
 		batchPreview.Estimated320 += preview.Estimated320
 	}
-	operation.readyAt = time.Now()
 	key, err := a.storeURL(pendingURL{URL: kept[0], ChatID: chatID, UserID: userID, Preview: batchPreview, Batch: kept, BatchPreviews: previews, operation: operation})
 	if err != nil {
 		log.Printf("save pending batch: %v", err)
@@ -839,14 +843,7 @@ func (a *app) handleIncomingBatch(message *tgbotapi.Message, urls []string, lang
 	}
 	text := batchPreviewText(previews, failed, lang)
 	keyboard := formatKeyboard(key, lang)
-	if status != nil {
-		edit := tgbotapi.NewEditMessageTextAndMarkup(status.Chat.ID, status.MessageID, text, *keyboard)
-		edit.ParseMode = "HTML"
-		if _, err := telegram.Send(a.bot, edit); err == nil {
-			return
-		}
-	}
-	a.sendText(chatID, text, "HTML", keyboard)
+	a.showChoiceKeyboard(chatID, status, text, keyboard, key)
 }
 
 // replaceStatusText rewrites a status message with text (HTML) and falls back to a new message.

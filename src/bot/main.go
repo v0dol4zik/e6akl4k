@@ -130,6 +130,7 @@ type app struct {
 	langMu       sync.Mutex
 	userLang     fifoCache[int64, languagePreference]
 	userPref     fifoCache[int64, userPreference]
+	lastTrace    fifoCache[int64, string]
 	tagPrompts   fifoCache[int64, tagPrompt]
 	urls         map[string]pendingURL
 	urlOrder     []string
@@ -188,7 +189,13 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 	return application
 }
 
-func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
+func (a *app) handleUpdate(update tgbotapi.Update) bool {
+	return a.handleJob(dispatchJob{update: update})
+}
+
+func (a *app) handleJob(job dispatchJob) (success bool) {
+	update := job.update
+	timing := updateTiming{received: job.received, handling: time.Now()}
 	if a.ctx.Err() != nil {
 		return false
 	}
@@ -208,7 +215,7 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 	}()
 	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {
 		owner := updateOwnerKey(update)
-		receipt = &deliveryReceipt{store: a.store, id: update.UpdateID, Confirmed: make(map[int]bool)}
+		receipt = &deliveryReceipt{store: a.store, timing: timing, id: update.UpdateID, Confirmed: make(map[int]bool)}
 		a.receipts.Store(owner, receipt)
 		defer a.receipts.Delete(owner)
 		if resumed, err := a.resumeDelivery(update, receipt); err != nil {
@@ -228,9 +235,9 @@ func (a *app) handleUpdate(update tgbotapi.Update) (success bool) {
 	a.observeTelegramUsers(update)
 	switch {
 	case update.InlineQuery != nil:
-		a.handleInlineQuery(update.InlineQuery)
+		a.handleInlineQueryAt(update.InlineQuery, timing)
 	case update.ChosenInlineResult != nil:
-		a.handleChosenInlineResult(update.ChosenInlineResult, update.UpdateID)
+		a.handleChosenInlineResultAt(update.ChosenInlineResult, update.UpdateID, timing)
 	case update.CallbackQuery != nil:
 		a.handleCallback(update.CallbackQuery)
 	case update.Message != nil:
@@ -412,7 +419,7 @@ func (a *app) handleAudioSearch(message *tgbotapi.Message) {
 		return
 	}
 	status := a.sendText(message.Chat.ID, locale.Text("searching_by_audio", lang), "HTML", nil)
-	a.presentSearchResults(message.Chat.ID, userID, query, lang, status, false, message.Audio.Duration)
+	a.presentSearchResults(a.currentTiming(userID).begin("single", "audio"), message.Chat.ID, userID, query, lang, status, false, message.Audio.Duration)
 }
 
 // audioSearchQuery builds a search string from audio tags, falling back to the
@@ -551,7 +558,7 @@ func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang 
 		}
 		return a.sendText(chatID, text, parseMode, markup)
 	}
-	pending, ok := a.getURL(urlKey, userID, chatID)
+	pending, ok := a.selectURL(urlKey, userID, chatID)
 	// A format callback must not skip the range step on a long playlist.
 	if callback != nil && ok && pending.exceedsPlaylistLimit(a.cfg.MaxPlaylistTracks) {
 		return
@@ -563,7 +570,9 @@ func (a *app) startDownload(userID, chatID int64, urlKey, format, quality, lang 
 		} else {
 			prompt += "\n\n" + selectionEstimate(pending, format, quality, lang)
 		}
-		showStatus(prompt, "HTML", deliveryKeyboard(urlKey, format, quality, lang))
+		if showStatus(prompt, "HTML", deliveryKeyboard(urlKey, format, quality, lang)) != nil {
+			a.waitForChoice(urlKey)
+		}
 		return
 	}
 	if !a.beginUserDownload(userID) {
@@ -634,18 +643,15 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		} else if pending.Preview.IsPlaylist {
 			mode = "playlist"
 		}
-		operation = newMediaOperation(mode)
+		operation = a.currentTiming(userID).begin(mode, "other")
+	} else {
+		operation = operation.selected(a.currentTiming(userID))
 	}
-	operation.format, operation.quality = format, quality
+	operation.configure(pending, format, quality)
 	downloadCtx = withMediaOperation(downloadCtx, operation)
 	defer func() {
 		ok := historyStatus == "delivered" || historyStatus == "partial"
-		logMediaStageContext(downloadCtx, "request_total", sourceHost(url), operation.started, 0, ok, "mode", operation.mode, "format", format, "quality", quality)
-		processingStarted := historyStarted
-		if !operation.readyAt.IsZero() {
-			processingStarted = historyStarted.Add(-operation.readyAt.Sub(operation.started))
-		}
-		logMediaStageContext(downloadCtx, "request_processing", sourceHost(url), processingStarted, 0, ok, "mode", operation.mode, "format", format, "quality", quality)
+		a.finishMedia(downloadCtx, userID, sourceHost(url), ok)
 	}()
 	var confirmedBeforeCancel int
 	markCancelled := func(confirmed int) {
@@ -1356,7 +1362,9 @@ func (a *app) handleDeliveryChoice(callback *tgbotapi.CallbackQuery) {
 
 // runRankedLookup performs a YouTube text search and ranks the candidates.
 func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
+	queued := time.Now()
 	_, release, err := a.lookups.Acquire(ctx)
+	logMediaStageContext(ctx, "lookup_queue", "youtube", queued, 0, err == nil)
 	if err != nil {
 		if errors.Is(err, queue.ErrFull) && a.store != nil {
 			a.store.increment(a.ctx, "queue_rejected")
@@ -1364,11 +1372,25 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 		return nil, err
 	}
 	defer release()
-	return a.downloader.searchLookup(ctx, query, expectedDuration)
+	return a.rankedSearch(ctx, query, expectedDuration)
+}
+
+func (a *app) rankedSearch(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
+	started := time.Now()
+	results, err := a.downloader.searchLookup(ctx, query, expectedDuration)
+	logMediaStageContext(ctx, "search_lookup", "youtube", started, 0, err == nil)
+	return results, err
 }
 
 func (a *app) runDownloadRangeQueuedWithPreview(ctx context.Context, url, format, quality string, start, end int, preview mediaPreview, queued func(int), progress downloadProgress) ([]downloadResult, error) {
-	if start == 0 && end == 0 && !preview.IsPlaylist && singleYouTubeID(url) != "" {
+	if id := singleYouTubeID(url); start == 0 && end == 0 && !preview.IsPlaylist && id != "" {
+		// Search, inline and recognition already identified the video. Keep
+		// their metadata and let the download's match filter check the stream.
+		if a.cfg.YouTubeSingleExtract && validDownloadOption(format, quality) &&
+			preview.probe == nil && preview.TrackCount == 1 && preview.Extractor == "youtube" &&
+			preview.SourceID == id && singleYouTubeID(preview.URL) == id {
+			preview.direct = true
+		}
 		return a.prepareSource(ctx, pendingURL{URL: url, Preview: preview}, format, quality, func(ctx context.Context) ([]downloadResult, error) {
 			return a.downloadRangeInSlot(ctx, url, format, quality, start, end, preview, queued, progress)
 		})

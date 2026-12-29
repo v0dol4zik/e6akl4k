@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"time"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -24,7 +25,7 @@ type updateDispatcher struct {
 
 type dispatchJob struct {
 	update   tgbotapi.Update
-	complete func(bool)
+	received time.Time
 }
 
 func newUpdateDispatcher(capacity int) *updateDispatcher {
@@ -40,8 +41,8 @@ func newUpdateDispatcher(capacity int) *updateDispatcher {
 	return d
 }
 
-func (d *updateDispatcher) submit(ctx context.Context, update tgbotapi.Update, complete func(bool)) bool {
-	key := updateOwnerKey(update)
+func (d *updateDispatcher) submit(ctx context.Context, job dispatchJob) bool {
+	key := updateOwnerKey(job.update)
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	stopWakeup := context.AfterFunc(ctx, func() {
@@ -57,7 +58,7 @@ func (d *updateDispatcher) submit(ctx context.Context, update tgbotapi.Update, c
 		return false
 	}
 	wasEmpty := len(d.pending[key]) == 0
-	d.pending[key] = append(d.pending[key], dispatchJob{update: update, complete: complete})
+	d.pending[key] = append(d.pending[key], job)
 	d.queued++
 	if wasEmpty && !d.busy[key] {
 		d.ready = append(d.ready, key)

@@ -780,12 +780,13 @@ func (s *store) queueWritable(ctx context.Context) bool {
 }
 
 func (s *store) persistUpdate(ctx context.Context, update tgbotapi.Update) (bool, error) {
+	received := time.Now().UnixMilli()
 	payload, err := json.Marshal(update)
 	if err != nil {
 		return false, err
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO telegram_updates(update_id,payload,status,priority,created_at,updated_at)
-VALUES(?,?,'pending',?,unixepoch(),unixepoch())`, update.UpdateID, payload, priorityUpdate(update))
+	result, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO telegram_updates(update_id,payload,status,priority,created_at,updated_at,received_at_ms)
+VALUES(?,?,'pending',?,unixepoch(),unixepoch(),?)`, update.UpdateID, payload, priorityUpdate(update), received)
 	if err != nil {
 		return false, err
 	}
@@ -795,7 +796,7 @@ VALUES(?,?,'pending',?,unixepoch(),unixepoch())`, update.UpdateID, payload, prio
 
 // Each lane has exactly one feeder. Mark its next update before handing it to a
 // worker; interrupted or failed deliveries are restored at process startup.
-func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (next tgbotapi.Update, found bool, err error) {
+func (s *store) takeDispatchJob(ctx context.Context, priority bool) (next dispatchJob, found bool, err error) {
 	failed := &s.normalReadFailed
 	if priority {
 		failed = &s.priorityReadFailed
@@ -808,8 +809,9 @@ func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (next tg
 	for {
 		var payload []byte
 		var id int
-		err := s.db.QueryRowContext(ctx, `SELECT update_id,payload FROM telegram_updates
-WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 1`, priority).Scan(&id, &payload)
+		var received int64
+		err := s.db.QueryRowContext(ctx, `SELECT update_id,payload,received_at_ms FROM telegram_updates
+WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 1`, priority).Scan(&id, &payload, &received)
 		if errors.Is(err, sql.ErrNoRows) {
 			return next, false, nil
 		}
@@ -835,7 +837,11 @@ WHERE status='pending' AND priority=? AND dispatched=0 ORDER BY update_id LIMIT 
 			return next, false, errors.New("не удалось изменить состояние записи очереди")
 		}
 		if !bad {
-			return u, true, nil
+			job := dispatchJob{update: u}
+			if received > 0 {
+				job.received = time.UnixMilli(received)
+			}
+			return job, true, nil
 		}
 		log.Printf("Изолирован Telegram update %d: не удалось проверить сохранённые данные", id)
 	}

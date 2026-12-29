@@ -10,6 +10,11 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 - SQLite schema 3 adds timing and correlation fields for media requests. Back up the database before upgrading. Keep a rollback image that supports schema 3.
 
+### Performance
+
+- Reuse the selected YouTube identity after search and recognition, including inline results. The regular path skips an extra metadata probe.
+- Measure from local update receipt through delivery and separate time waiting on choices. Admins can inspect their own last attempt with `/perf last` in private.
+
 ### Fixed
 
 - Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.

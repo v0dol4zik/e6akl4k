@@ -166,9 +166,9 @@ func main() {
 		return
 	}
 	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
-	process := func(update tgbotapi.Update) {
-		success := application.handleUpdate(update)
-		application.pollStatus.finish(ctx, state, update.UpdateID, success)
+	process := func(job dispatchJob) {
+		success := application.handleJob(job)
+		application.pollStatus.finish(ctx, state, job.update.UpdateID, success)
 	}
 	var handlers sync.WaitGroup
 	for i := 0; i < cfg.UpdateWorkers; i++ {
@@ -178,7 +178,7 @@ func main() {
 				if !ok {
 					return
 				}
-				process(job.update)
+				process(job)
 				dispatcher.done(key)
 			}
 		})
@@ -186,13 +186,13 @@ func main() {
 	normalWake, priorityWake := make(chan struct{}, 1), make(chan struct{}, 1)
 	handlers.Go(func() {
 		defer dispatcher.close()
-		feedPersistedUpdates(ctx, state, false, normalWake, func(update tgbotapi.Update) bool {
-			return dispatcher.submit(ctx, update, nil)
+		feedPersistedUpdates(ctx, state, false, normalWake, func(job dispatchJob) bool {
+			return dispatcher.submit(ctx, job)
 		})
 	})
 	handlers.Go(func() {
-		feedPersistedUpdates(ctx, state, true, priorityWake, func(update tgbotapi.Update) bool {
-			process(update)
+		feedPersistedUpdates(ctx, state, true, priorityWake, func(job dispatchJob) bool {
+			process(job)
 			return true
 		})
 	})
@@ -264,9 +264,9 @@ func waitForHandlers(handlers *sync.WaitGroup, timeout time.Duration) {
 
 // A full in-memory queue must not block getUpdates: Telegram can put a cancel
 // callback in a later poll. Use SQLite as the backlog and drain the two lanes independently.
-func feedPersistedUpdates(ctx context.Context, state *store, priority bool, wake <-chan struct{}, deliver func(tgbotapi.Update) bool) {
+func feedPersistedUpdates(ctx context.Context, state *store, priority bool, wake <-chan struct{}, deliver func(dispatchJob) bool) {
 	for ctx.Err() == nil {
-		update, ok, err := state.takePersistedUpdate(ctx, priority)
+		job, ok, err := state.takeDispatchJob(ctx, priority)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -287,7 +287,7 @@ func feedPersistedUpdates(ctx context.Context, state *store, priority bool, wake
 				return
 			}
 		}
-		if !deliver(update) {
+		if !deliver(job) {
 			return
 		}
 	}

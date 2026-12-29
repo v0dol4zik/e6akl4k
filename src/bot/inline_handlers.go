@@ -34,6 +34,9 @@ type inlineArticle struct {
 }
 
 func (a *app) handleInlineQuery(query *tgbotapi.InlineQuery) {
+	a.handleInlineQueryAt(query, updateTiming{})
+}
+func (a *app) handleInlineQueryAt(query *tgbotapi.InlineQuery, timing updateTiming) {
 	if query == nil || query.From == nil {
 		return
 	}
@@ -73,14 +76,18 @@ func (a *app) handleInlineQuery(query *tgbotapi.InlineQuery) {
 		a.answerInline(query.ID, nil, locale.Text("inline_hint_limited", lang))
 		return
 	}
+	op := timing.begin("inline", "inline")
+	ctx = withMediaOperation(ctx, op)
 	candidates, hint := a.inlineLookup(ctx, text, directURL)
 	if errors.Is(ctx.Err(), context.Canceled) {
 		// A newer query replaced this one, and Telegram no longer shows its answer.
 		return
 	}
 
+	ids := make([]string, 0, len(candidates))
 	results := make([]interface{}, 0, len(candidates))
 	for _, candidate := range candidates {
+		candidate.operation = op
 		candidate.UserID = query.From.ID
 		fileID := a.inline.cachedFileID(candidate.CacheKey)
 		candidate.readyAudio = fileID != ""
@@ -89,15 +96,31 @@ func (a *app) handleInlineQuery(query *tgbotapi.InlineQuery) {
 			log.Printf("Сохранить inline-результат: %v", err)
 			continue
 		}
+		ids = append(ids, resultID)
 		results = append(results, inlineResult(resultID, candidate, fileID, lang))
 	}
-	a.answerInline(query.ID, results, locale.Text(hint, lang))
+	shown := a.answerInline(query.ID, results, locale.Text(hint, lang))
+	if shown && len(ids) > 0 {
+		ready := op.branch()
+		ready.readyAt = time.Now()
+		a.inline.mu.Lock()
+		for _, id := range ids {
+			if c, ok := a.inline.candidates[id]; ok {
+				c.operation = ready
+				a.inline.candidates[id] = c
+			}
+		}
+		a.inline.mu.Unlock()
+	}
+	logMediaStageContext(ctx, "search_results", "telegram", op.started, 0, shown && len(ids) > 0)
 }
 
 // inlineLookup finds the results of an inline query. hint is the locale key of the button above
 // them, which also explains an empty list: a playlist link, nothing found, a failed search.
 func (a *app) inlineLookup(ctx context.Context, text, directURL string) ([]inlineCandidate, string) {
+	queued := time.Now()
 	_, release, err := a.lookups.Acquire(ctx)
+	logMediaStageContext(ctx, "lookup_queue", "inline", queued, 0, err == nil)
 	if err != nil {
 		if errors.Is(err, queue.ErrFull) {
 			if a.store != nil {
@@ -112,7 +135,7 @@ func (a *app) inlineLookup(ctx context.Context, text, directURL string) ([]inlin
 	if directURL != "" {
 		candidates, err = a.inlineLinkCandidates(ctx, directURL)
 	} else {
-		candidates, err = a.downloader.searchLookup(ctx, text, 0)
+		candidates, err = a.rankedSearch(ctx, text, 0)
 	}
 	switch {
 	case err == nil && len(candidates) > 0:
@@ -148,7 +171,7 @@ func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inline
 		if err != nil {
 			return nil, err
 		}
-		return a.downloader.searchLookup(ctx, musicSearchQuery(preview), preview.DurationSeconds)
+		return a.rankedSearch(ctx, musicSearchQuery(preview), preview.DurationSeconds)
 	}
 	id, playlist := youtubeLinkTarget(rawURL)
 	if playlist {
@@ -240,7 +263,7 @@ func inlineResult(resultID string, candidate inlineCandidate, fileID, lang strin
 
 // answerInline answers an inline query. The button above the results opens the bot chat, and its
 // text is also the hint of why the list is empty.
-func (a *app) answerInline(queryID string, results []interface{}, button string) {
+func (a *app) answerInline(queryID string, results []interface{}, button string) bool {
 	if results == nil {
 		results = make([]interface{}, 0)
 	}
@@ -254,7 +277,9 @@ func (a *app) answerInline(queryID string, results []interface{}, button string)
 	}
 	if _, err := telegram.Request(a.bot, config); err != nil {
 		log.Printf("Ответить на inline query: %v", err)
+		return false
 	}
+	return true
 }
 
 func (a *app) inlineLang(user *tgbotapi.User) string {
@@ -262,6 +287,10 @@ func (a *app) inlineLang(user *tgbotapi.User) string {
 }
 
 func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, updateID int) {
+	a.handleChosenInlineResultAt(chosen, updateID, updateTiming{})
+}
+
+func (a *app) handleChosenInlineResultAt(chosen *tgbotapi.ChosenInlineResult, updateID int, timing updateTiming) {
 	if chosen == nil || chosen.From == nil || a.inline == nil {
 		return
 	}
@@ -274,9 +303,20 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, upda
 		}
 		return
 	}
+	op := candidate.operation
+	if op == nil {
+		op = timing.begin("inline", "inline")
+	} else {
+		op = op.selected(timing)
+	}
+	op.configure(pendingURL{Preview: mediaPreview{DurationSeconds: inlineDurationSeconds(candidate.Duration)}}, inlineFormat, inlineQuality)
+	deliveryCtx := withMediaOperation(a.ctx, op)
+	defer func() { a.finishMedia(deliveryCtx, chosen.From.ID, sourceHost(candidate.URL), op.first.Load()) }()
 	// Chosen feedback confirms the sent result, not a query preview. A ready
 	// audio has no keyboard; an article still needs a successful media edit.
 	if candidate.readyAudio {
+		logMediaElapsed(deliveryCtx, "inline_ready", "telegram", 0, 0, true, "cache_hit", true)
+		op.delivered(deliveryCtx)
 		a.store.recordTracks(nil, 1, true)
 		if a.store != nil {
 			a.store.increment(a.ctx, "cache_hits")
@@ -297,7 +337,7 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, upda
 		defer a.finishUserDownload(userID)
 	}
 	// The loading message remains cancellable until its media edit returns, even on a late hit.
-	ctx, cancel := context.WithCancel(a.ctx)
+	ctx, cancel := context.WithCancel(deliveryCtx)
 	defer cancel()
 	a.inline.setActive(chosen.ResultID, inlineActiveDownload{cancel: cancel, userID: userID, inlineMessageID: messageID})
 	defer a.inline.clearActive(chosen.ResultID)
@@ -317,7 +357,9 @@ func (a *app) handleChosenInlineResult(chosen *tgbotapi.ChosenInlineResult, upda
 func (a *app) chosenVKVideoPreview(ctx context.Context, rawURL string) (mediaPreview, error) {
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
+	queued := time.Now()
 	_, release, err := a.lookups.Acquire(ctx)
+	logMediaStageContext(ctx, "lookup_queue", "inline", queued, 0, err == nil)
 	if err != nil {
 		return mediaPreview{}, err
 	}
@@ -423,8 +465,12 @@ func (a *app) editInlineAudio(ctx context.Context, inlineMessageID, fileID strin
 		BaseEdit: tgbotapi.BaseEdit{InlineMessageID: inlineMessageID, ReplyMarkup: emptyInlineKeyboard()},
 		Media:    tgbotapi.NewInputMediaAudio(tgbotapi.FileID(fileID)),
 	}
+	started := time.Now()
 	response, err := telegram.RequestContext(ctx, a.bot, edit)
-	if err == nil && response != nil && response.Ok && string(response.Result) == "true" {
+	confirmed := err == nil && response != nil && response.Ok && string(response.Result) == "true"
+	logMediaStageContext(ctx, "telegram_file_id_send", "telegram", started, 0, confirmed, "cache_hit", cached)
+	if confirmed {
+		mediaOperationFromContext(ctx).delivered(ctx)
 		a.store.recordTracks(nil, 1, cached)
 	}
 	return err

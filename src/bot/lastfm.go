@@ -488,7 +488,7 @@ func (a *app) handleLastfmPick(callback *tgbotapi.CallbackQuery) {
 		return
 	}
 	status := a.sendText(chatID, locale.Text("searching", lang), "HTML", nil)
-	a.presentSearchResults(chatID, userID, pending.Preview.Tracks[index].line(), lang, status, false, 0)
+	a.presentSearchResults(a.currentTiming(userID).begin("single", "lastfm"), chatID, userID, pending.Preview.Tracks[index].line(), lang, status, false, 0)
 }
 
 // lastfmFailed explains a failed last.fm request. A missing or private profile and the API

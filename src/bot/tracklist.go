@@ -218,7 +218,7 @@ func pastedTracklist(text string) []exportTrack {
 func (a *app) presentPastedTracklist(message *tgbotapi.Message, tracks []exportTrack, lang string) {
 	chatID := message.Chat.ID
 	preview := mediaPreview{Title: locale.Text("pasted_tracklist_title", lang), TrackCount: len(tracks), IsPlaylist: true, Tracks: tracks, Extractor: tracklistExtractor}
-	key, err := a.storeURL(pendingURL{ChatID: chatID, UserID: message.From.ID, Preview: preview})
+	key, err := a.storeURL(pendingURL{ChatID: chatID, UserID: message.From.ID, Preview: preview, operation: a.currentTiming(message.From.ID).begin("playlist", "tracklist")})
 	if err != nil {
 		log.Printf("save pending URL: %v", err)
 		a.sendText(chatID, locale.Text("download_error", lang, "error", locale.Text("internal_id_error", lang)), "HTML", nil)
@@ -232,5 +232,5 @@ func (a *app) presentPastedTracklist(message *tgbotapi.Message, tracks []exportT
 		locale.Text("choose_range", lang),
 	}, "\n")
 	markup := rangePageKeyboard(key, len(tracks), a.cfg.MaxPlaylistTracks, 1, lang, false)
-	a.sendText(chatID, text, "HTML", markup)
+	a.showChoiceKeyboard(chatID, nil, text, markup, key)
 }

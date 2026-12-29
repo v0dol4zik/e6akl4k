@@ -68,7 +68,10 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 	status := a.sendText(chatID, locale.Text("recognition_listening", lang), "HTML", nil)
 	ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
 	defer cancel()
+	op := a.currentTiming(userID).begin("single", "voice")
+	ctx = withMediaOperation(ctx, op)
 	track, err := a.recognizeVoice(ctx, message.Voice.FileID)
+	logMediaStageContext(ctx, "voice_recognition", "shazam", op.started, 0, err == nil)
 	if err != nil {
 		a.voiceRecognitionError(chatID, userID, lang, status, err)
 		return
@@ -77,6 +80,11 @@ func (a *app) handleVoiceRecognition(message *tgbotapi.Message) {
 }
 
 func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, status *tgbotapi.Message, track recognizedTrack, forceChoices bool) {
+	op := mediaOperationFromContext(ctx)
+	if op == nil {
+		op = a.currentTiming(userID).begin("single", "voice")
+		ctx = withMediaOperation(ctx, op)
+	}
 	lang := a.langOrDefault(userID)
 	label := html.EscapeString(track.Title)
 	if track.Artist != "" {
@@ -101,7 +109,7 @@ func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, 
 		a.store.increment(a.ctx, "searches")
 	}
 	if !forceChoices && !track.Uncertain && len(candidates) > 0 && candidates[0].Match == "exact" && candidates[0].Confidence >= 85 {
-		key, err := a.storeRecognizedCandidate(chatID, userID, candidates[0])
+		key, err := a.storeRecognizedCandidate(op, chatID, userID, candidates[0])
 		if err != nil {
 			a.voiceRecognitionError(chatID, userID, lang, status, err)
 			return
@@ -118,7 +126,7 @@ func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, 
 	keys := make([]string, 0, len(candidates))
 	choices := make([]inlineCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
-		key, err := a.storeRecognizedCandidate(chatID, userID, candidate)
+		key, err := a.storeRecognizedCandidate(op, chatID, userID, candidate)
 		if err != nil {
 			a.voiceRecognitionError(chatID, userID, lang, status, err)
 			return
@@ -143,7 +151,8 @@ func (a *app) presentRecognizedTrack(ctx context.Context, chatID, userID int64, 
 		markup.InlineKeyboard = append(markup.InlineKeyboard, retryMarkup.InlineKeyboard...)
 	}
 	text := caption + "\n" + locale.Text("recognition_choose", lang)
-	a.editRecognitionStatus(chatID, status, text, markup)
+	shown := a.showChoiceKeyboard(chatID, status, text, markup, keys...)
+	logMediaStageContext(ctx, "search_results", "telegram", op.started, 0, shown)
 }
 
 func (a *app) recognitionRetryMarkup(chatID, userID int64, track recognizedTrack, forceChoices bool, lang string) (*tgbotapi.InlineKeyboardMarkup, error) {
@@ -194,11 +203,11 @@ func (a *app) handleRecognitionRetry(callback *tgbotapi.CallbackQuery) {
 	a.presentRecognizedTrack(ctx, chatID, userID, callback.Message, track, true)
 }
 
-func (a *app) storeRecognizedCandidate(chatID, userID int64, candidate inlineCandidate) (string, error) {
+func (a *app) storeRecognizedCandidate(op *mediaOperation, chatID, userID int64, candidate inlineCandidate) (string, error) {
 	preview := mediaPreview{URL: candidate.URL, Title: candidate.Title, Artist: candidate.Artist,
 		Duration: candidate.Duration, DurationSeconds: inlineDurationSeconds(candidate.Duration),
 		TrackCount: 1, SourceID: candidate.SourceID, Extractor: candidate.Extractor}
-	return a.storeURL(pendingURL{URL: candidate.URL, ChatID: chatID, UserID: userID, Preview: preview})
+	return a.storeURL(pendingURL{operation: op, URL: candidate.URL, ChatID: chatID, UserID: userID, Preview: preview})
 }
 
 func (a *app) voiceRecognitionError(chatID, userID int64, lang string, status *tgbotapi.Message, err error) {

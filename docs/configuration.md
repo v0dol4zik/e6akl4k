@@ -47,7 +47,7 @@ chmod 600 .env
 | `DOWNLOAD_QUEUE_SIZE` | `0` | Waiting download slots. Zero rejects excess work immediately. |
 | `BATCH_DOWNLOAD_WORKERS` | `3` | Concurrent tracks per collection, from 1 to 3, within `DOWNLOAD_WORKERS`. Set to `1` for sequential preparation. If one playlist can occupy every download slot, allow a small positive `DOWNLOAD_QUEUE_SIZE` so other users can wait. |
 | `BATCH_STREAM_RESULTS` | `false` | Send fresh batch links as soon as their turn is ready, in input order. At most `BATCH_DOWNLOAD_WORKERS` tracks are in preparation or awaiting delivery. `false` preserves audio albums. ZIP and batches containing duplicate source aliases keep album preparation. |
-| `YOUTUBE_SINGLE_EXTRACT` | `true` | With a chosen or saved format, defer a new single-video YouTube link's full extraction to the download. yt-dlp rejects live/unknown-duration/oversized media before transfer. A rejected item may need a metadata-only probe for lighter-format buttons. Set `false` to restore the full preview path. |
+| `YOUTUBE_SINGLE_EXTRACT` | `true` | With a chosen or saved format, defer a new single-video YouTube link's full extraction to the download. yt-dlp rejects live/unknown-duration/oversized media before transfer. A rejected item may need a metadata-only probe for lighter-format buttons. Text search, inline and recognized results use the same path when the video ID matches. Set `false` to restore the full preview path. |
 | `LOOKUP_WORKERS` | `2` | Concurrent preview and search jobs, from 1 to 32. |
 | `LOOKUP_QUEUE_SIZE` | `40` | Waiting lookup jobs. |
 | `ARCHIVE_WORKERS` | `1` | Concurrent ZIP jobs, from 1 to 8. |
@@ -115,7 +115,15 @@ verified. History is kept; on a cache miss, resend the original link to refill
 the cache. Other cache options are unaffected. The old `inline-audio-cache.json`
 is no longer imported because it contains only unverified MP3 320 file IDs.
 
-Structured `media_stage` log records split latency into source probing/downloading, cover loading, transcoding, Telegram upload or remote fetch, and cached `file_id` delivery. Byte-carrying stages also report `size_bytes` and `bytes_per_second`. Secret-free samples are retained for 30 days with a 50,000-row cap and are available through `/perf [1h|24h|7d]`; `/log [fresh] <url>` returns a redacted trace of one real MP3 320 workflow.
+Structured `media_stage` log records split latency into source probing/downloading, cover loading, transcoding, Telegram upload or remote fetch, and cached `file_id` delivery. Byte-carrying stages also report `size_bytes` and `bytes_per_second`. Samples are retained for 30 days with a 50,000-row cap and are available through `/perf [1h|24h|7d]`; `/log [fresh] <url>` returns a redacted trace of one real MP3 320 workflow.
+
+In a private chat, admins can use `/perf last` after a download to see their own latest completed attempt since startup. The bounded in-memory association disappears on restart. SQLite groups stages by random trace ID and records the entry point, cache status when known, track count and duration band. The performance samples omit search text, user IDs and URLs. The recorder writes asynchronously, so the latest rows may take a moment to appear.
+
+- `dispatch_queue` includes local persistence and waiting for an update worker. Measurement starts when the bot begins storing the update.
+- `search_lookup` measures provider lookup and ranking. `search_results` measures elapsed time through Telegram accepting the result keyboard.
+- `choice_wait` sums intervals from accepted prompts to the arrival of their selection updates. It includes Telegram transit. `selection_to_delivery` runs from the last choice to first confirmed delivery.
+- `request_first_delivery` and `request_total` include choice time. `first_delivery_processing` and `request_processing` exclude it. These milestones overlap. Source extraction, transfer and postprocessing already contribute to `source_download`.
+- The inline clock starts at the selected query update. For a cached inline result Telegram's chosen-result feedback is the available delivery signal.
 
 ## Error reports
 
