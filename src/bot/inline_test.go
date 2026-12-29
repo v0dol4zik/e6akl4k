@@ -281,7 +281,7 @@ printf '%s' '{"entries":[{"id":"dQw4w9WgXcQ","title":"Track","uploader":"Artist"
 		t.Fatal(err)
 	}
 	d := downloader{bin: bin}
-	candidates, err := d.searchLookup(context.Background(), "track name", 0)
+	candidates, err := newApp(t.Context(), nil, &d).runRankedLookup(t.Context(), "track name", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +313,7 @@ esac
 		t.Fatal(err)
 	}
 	d := downloader{bin: bin}
-	candidates, err := d.searchLookup(context.Background(), "subtronics — sploinky dub vshj", 0)
+	candidates, err := newApp(t.Context(), nil, &d).runRankedLookup(t.Context(), "subtronics — sploinky dub vshj", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ esac
 	if err := os.Remove(queries); err != nil {
 		t.Fatal(err)
 	}
-	_, err = d.searchLookup(context.Background(), "never found at all here", 0)
+	_, err = newApp(t.Context(), nil, &d).runRankedLookup(t.Context(), "never found at all here", 0)
 	if !errors.Is(err, errNothingFound) {
 		t.Fatalf("err = %v, want errNothingFound", err)
 	}

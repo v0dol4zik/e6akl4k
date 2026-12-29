@@ -62,6 +62,8 @@ chmod 600 .env
 
 By default, seven downloads start immediately and there is no waiting download queue. An eighth simultaneous request receives a busy response. Lookup and archive jobs retain their own FIFO queues.
 
+YouTube text searches share one lookup job per query before taking a queue slot. Case and whitespace differences are ignored; punctuation and version qualifiers are preserved. The bot keeps up to 512 successful result lists in memory for five minutes, keyed by a digest, not raw query text. It stores only video IDs, titles, artists and durations. Empty responses and errors are not cached. Each caller gets independent ranking, buttons and cancellation. The last cancellation stops the shared lookup. Direct links still go through their normal metadata and access checks.
+
 For a single YouTube link without a saved format, `YOUTUBE_SINGLE_EXTRACT=true` first reads the title and author through oEmbed, with a three-second deadline and one global lookup slot. The format keyboard omits duration and size estimates on this path; yt-dlp checks duration/live status before transfer and the final file size before delivery. If oEmbed is unavailable, the existing full preview is used within the request's 45-second budget. Playlists retain their full preview. Saved-format and Telegram-cache hits still skip this metadata request.
 
 Long individual playlists with unique YouTube IDs and searched tracklists send the first two positions together, then up to ten at a time. This works independently of `BATCH_STREAM_RESULTS`. Native playlists reuse one fresh listing per request within the export limit. VK Music keeps its own pacing.
@@ -120,7 +122,7 @@ Structured `media_stage` log records split latency into source probing/downloadi
 In a private chat, admins can use `/perf last` after a download to see their own latest completed attempt since startup. The bounded in-memory association disappears on restart. SQLite groups stages by random trace ID and records the entry point, cache status when known, track count and duration band. The performance samples omit search text, user IDs and URLs. The recorder writes asynchronously, so the latest rows may take a moment to appear.
 
 - `dispatch_queue` includes local persistence and waiting for an update worker. Measurement starts when the bot begins storing the update.
-- `search_lookup` measures provider lookup and ranking. `search_results` measures elapsed time through Telegram accepting the result keyboard.
+- `search_lookup` measures provider lookup and ranking. A warm search uses mode `search_cache` and appears as “cached search” in `/perf last`. This is independent of the Telegram audio cache and does not count as a delivered file cache hit. `search_results` measures elapsed time through Telegram accepting the result keyboard.
 - `choice_wait` sums intervals from accepted prompts to the arrival of their selection updates. It includes Telegram transit. `selection_to_delivery` runs from the last choice to first confirmed delivery.
 - `request_first_delivery` and `request_total` include choice time. `first_delivery_processing` and `request_processing` exclude it. These milestones overlap. Source extraction, transfer and postprocessing already contribute to `source_download`.
 - The inline clock starts at the selected query update. For a cached inline result Telegram's chosen-result feedback is the available delivery signal.

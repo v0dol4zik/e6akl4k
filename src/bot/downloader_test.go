@@ -386,7 +386,7 @@ printf '%s' '{"entries":[{"id":"youtube-id","title":"Track","uploader":"Artist",
 		t.Fatal(err)
 	}
 	d := &downloader{bin: youtubeBin}
-	candidates, err := d.searchLookup(context.Background(), "Artist Track", 185)
+	candidates, err := newApp(t.Context(), nil, d).runRankedLookup(t.Context(), "Artist Track", 185)
 	if err != nil {
 		t.Fatal(err)
 	}

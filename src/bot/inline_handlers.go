@@ -118,26 +118,16 @@ func (a *app) handleInlineQueryAt(query *tgbotapi.InlineQuery, timing updateTimi
 // inlineLookup finds the results of an inline query. hint is the locale key of the button above
 // them, which also explains an empty list: a playlist link, nothing found, a failed search.
 func (a *app) inlineLookup(ctx context.Context, text, directURL string) ([]inlineCandidate, string) {
-	queued := time.Now()
-	_, release, err := a.lookups.Acquire(ctx)
-	logMediaStageContext(ctx, "lookup_queue", "inline", queued, 0, err == nil)
-	if err != nil {
-		if errors.Is(err, queue.ErrFull) {
-			if a.store != nil {
-				a.store.increment(a.ctx, "queue_rejected")
-			}
-			return nil, "inline_hint_busy"
-		}
-		return nil, "inline_hint_error"
-	}
-	defer release()
 	var candidates []inlineCandidate
+	var err error
 	if directURL != "" {
-		candidates, err = a.inlineLinkCandidates(ctx, directURL)
+		candidates, err = a.lookupInlineURL(ctx, directURL)
 	} else {
-		candidates, err = a.rankedSearch(ctx, text, 0)
+		candidates, err = a.runRankedLookup(ctx, text, 0)
 	}
 	switch {
+	case errors.Is(err, queue.ErrFull):
+		return nil, "inline_hint_busy"
 	case err == nil && len(candidates) > 0:
 		return candidates, "inline_switch_pm"
 	case err == nil || errors.Is(err, errNothingFound):
@@ -158,21 +148,38 @@ func (a *app) inlineLookup(ctx context.Context, text, directURL string) ([]inlin
 	return nil, "inline_hint_error"
 }
 
-// inlineLinkCandidates reads a pasted link the way a private chat does. A YouTube video is named
-// through oEmbed, because a full yt-dlp probe takes most of the time an inline answer may wait;
-// a music-service track is searched on YouTube by its title.
-func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inlineCandidate, error) {
-	if requiresMusicResolution(rawURL) {
-		rawURL = expandMusicShortLink(ctx, rawURL)
-		if musicCollectionKind(rawURL) != "" {
-			return nil, errInlineCollection
+// Direct links still need a lookup slot. Release it before a metadata-only
+// service starts a separate YouTube search, even with just one worker.
+func (a *app) lookupInlineURL(ctx context.Context, rawURL string) ([]inlineCandidate, error) {
+	queued := time.Now()
+	_, release, err := a.lookups.Acquire(ctx)
+	logMediaStageContext(ctx, "lookup_queue", "inline", queued, 0, err == nil)
+	if err != nil {
+		if errors.Is(err, queue.ErrFull) && a.store != nil {
+			a.store.increment(a.ctx, "queue_rejected")
 		}
-		preview, err := a.inspectURL(ctx, rawURL)
-		if err != nil {
-			return nil, err
-		}
-		return a.rankedSearch(ctx, musicSearchQuery(preview), preview.DurationSeconds)
+		return nil, err
 	}
+	if !requiresMusicResolution(rawURL) {
+		defer release()
+		return a.inlineLinkCandidates(ctx, rawURL)
+	}
+	rawURL = expandMusicShortLink(ctx, rawURL)
+	if musicCollectionKind(rawURL) != "" {
+		release()
+		return nil, errInlineCollection
+	}
+	preview, err := a.inspectURL(ctx, rawURL)
+	release()
+	if err != nil {
+		return nil, err
+	}
+	return a.runRankedLookup(ctx, musicSearchQuery(preview), preview.DurationSeconds)
+}
+
+// A YouTube video is named through oEmbed: a full yt-dlp probe takes most
+// of the time an inline answer may wait.
+func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inlineCandidate, error) {
 	id, playlist := youtubeLinkTarget(rawURL)
 	if playlist {
 		return nil, errInlineCollection

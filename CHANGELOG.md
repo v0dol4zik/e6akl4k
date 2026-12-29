@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Share matching YouTube searches across chat, inline, recognition and tracklists. Repeat searches reuse candidates for five minutes and rank them separately for each caller. `/perf last` distinguishes cached searches from cached audio.
 - Reuse the selected YouTube identity after search and recognition, including inline results. The regular path skips an extra metadata probe.
 - Measure from local update receipt through delivery and separate time waiting on choices. Admins can inspect their own last attempt with `/perf last` in private.
 

@@ -116,6 +116,7 @@ type app struct {
 	limiter       *queue.RateLimiter
 	inlineLimiter *queue.RateLimiter
 	flights       flightGroup
+	searches      searchCache
 	sourceFlights sourceFlightGroup
 	metrics       metricsCache
 	pollStatus    *updatePollStatus
@@ -1358,28 +1359,6 @@ func (a *app) handleDeliveryChoice(callback *tgbotapi.CallbackQuery) {
 	}
 	callback.Data = "dl:" + parts[2] + ":" + parts[3] + ":" + parts[4]
 	a.handleDownload(callback)
-}
-
-// runRankedLookup performs a YouTube text search and ranks the candidates.
-func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
-	queued := time.Now()
-	_, release, err := a.lookups.Acquire(ctx)
-	logMediaStageContext(ctx, "lookup_queue", "youtube", queued, 0, err == nil)
-	if err != nil {
-		if errors.Is(err, queue.ErrFull) && a.store != nil {
-			a.store.increment(a.ctx, "queue_rejected")
-		}
-		return nil, err
-	}
-	defer release()
-	return a.rankedSearch(ctx, query, expectedDuration)
-}
-
-func (a *app) rankedSearch(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
-	started := time.Now()
-	results, err := a.downloader.searchLookup(ctx, query, expectedDuration)
-	logMediaStageContext(ctx, "search_lookup", "youtube", started, 0, err == nil)
-	return results, err
 }
 
 func (a *app) runDownloadRangeQueuedWithPreview(ctx context.Context, url, format, quality string, start, end int, preview mediaPreview, queued func(int), progress downloadProgress) ([]downloadResult, error) {

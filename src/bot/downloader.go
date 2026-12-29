@@ -99,6 +99,7 @@ type mediaInfo struct {
 	SmallThumbnail string  `json:"small_thumbnail"`
 	IsLive         bool    `json:"is_live"`
 	LiveStatus     string  `json:"live_status"`
+	Availability   string  `json:"availability"`
 	PlaylistIndex  int     `json:"playlist_index"`
 	PlaylistCount  int     `json:"playlist_count"`
 	Extractor      string  `json:"extractor"`
@@ -140,25 +141,6 @@ var errNothingFound = errors.New("ничего не найдено")
 // searchRelaxRetries caps how many trailing words a query that finds nothing may lose.
 const searchRelaxRetries = 2
 
-// searchLookup searches YouTube through yt-dlp and ranks the results. A query that finds nothing
-// is retried without its last word, which is often a typo or a tag no video title has; the results
-// are ranked against the query that found them.
-func (d *downloader) searchLookup(ctx context.Context, query string, expectedDuration int) ([]inlineCandidate, error) {
-	candidates, err := d.youtubeInlineLookup(ctx, query)
-	for retry := 0; errors.Is(err, errNothingFound) && retry < searchRelaxRetries; retry++ {
-		shorter, ok := dropLastSearchWord(query)
-		if !ok {
-			break
-		}
-		query = shorter
-		candidates, err = d.youtubeInlineLookup(ctx, query)
-	}
-	if err != nil {
-		return nil, err
-	}
-	return rankCandidates(query, expectedDuration, candidates), nil
-}
-
 // dropLastSearchWord removes the last word of a query together with the dashes and other
 // punctuation-only fields around it. ok is false when fewer than two words would remain.
 func dropLastSearchWord(query string) (string, bool) {
@@ -190,7 +172,7 @@ func hasLetterOrDigit(text string) bool {
 	return strings.IndexFunc(text, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }) >= 0
 }
 
-func (d *downloader) youtubeInlineLookup(ctx context.Context, query string) ([]inlineCandidate, error) {
+func (d *downloader) youtubeSearch(ctx context.Context, query string) ([]searchVideo, error) {
 	args := append(d.commonArgs(), "--flat-playlist", "--dump-single-json", "--simulate", "--playlist-end", strconv.Itoa(inlineResultLimit), "--", "ytsearch"+strconv.Itoa(inlineResultLimit)+":"+query)
 	stdout, stderr, err := d.run(ctx, args...)
 	if err != nil {
@@ -203,20 +185,15 @@ func (d *downloader) youtubeInlineLookup(ctx context.Context, query string) ([]i
 	if err := json.Unmarshal(stdout, &info); err != nil {
 		return nil, fmt.Errorf("разобрать результаты inline-поиска: %w", err)
 	}
-	candidates := make([]inlineCandidate, 0, inlineResultLimit)
+	candidates := make([]searchVideo, 0, inlineResultLimit)
 	for _, entry := range info.Entries {
-		if entry == nil || entry.ID == "" {
+		// Flat ytsearch entries may omit availability. Never share explicitly
+		// restricted entries, provider URLs, or the raw authenticated dump.
+		if entry == nil || entry.ID == "" || (entry.Availability != "" && entry.Availability != "public") {
 			continue
 		}
-		url := firstNonEmpty(entry.WebpageURL, entry.URL)
-		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-			url = "https://www.youtube.com/watch?v=" + entry.ID
-		}
 		title, artist, duration := entry.resultMetadata()
-		candidates = append(candidates, inlineCandidate{
-			URL: url, CacheKey: inlineCacheKey(url, "youtube", entry.ID), Title: title, Artist: artist,
-			Duration: duration, SourceID: entry.ID, Extractor: "youtube", Thumbnail: youtubeThumbnail(entry.ID),
-		})
+		candidates = append(candidates, searchVideo{id: entry.ID, title: title, artist: artist, duration: duration})
 		if len(candidates) == inlineResultLimit {
 			break
 		}
