@@ -12,9 +12,12 @@ import (
 // Two is the smallest Telegram audio album.
 const firstPlaylistGroup = 2
 
-func streamablePlaylist(pending pendingURL) bool {
+func (a *app) streamablePlaylist(pending pendingURL) bool {
 	start, count := max(pending.RangeStart, 1), selectedTrackCount(pending)
-	if count <= playlistBatchTracks || pending.Delivery == "zip" {
+	if !pending.Preview.IsPlaylist || len(pending.Batch) != 0 || pending.Delivery == "zip" || count <= firstPlaylistGroup {
+		return false
+	}
+	if count <= playlistBatchTracks && !a.cfg.ShortPlaylistStream {
 		return false
 	}
 	if searchedTracklist(pending.Preview) {

@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -92,5 +93,28 @@ func TestProbeJSONCacheEvictionKeepsRoom(t *testing.T) {
 	cache.mu.Unlock()
 	if count > probeCacheSize {
 		t.Fatalf("cache must stay capped: %d entries", count)
+	}
+}
+
+func TestProbeCacheKeepsReusableEntriesOnRefresh(t *testing.T) {
+	d := downloader{probeCache: newProbeJSONCache()}
+	info := &mediaInfo{ID: "id", Type: "video"}
+	for i := range probeCacheSize {
+		d.maybeCacheProbeJSON("https://soundcloud.com/test/"+strconv.Itoa(i), info, []byte("old"), false)
+	}
+	const first = "https://soundcloud.com/test/0"
+	const refresh = "https://soundcloud.com/test/1"
+	d.maybeCacheProbeJSON("  "+refresh+" ", info, []byte("updated"), true)
+	for _, url := range []string{"https://youtu.be/aaaaaaaaaaa", "https://www.youtube.com/watch?v=aaaaaaaaaaa", "https://music.youtube.com/watch?v=aaaaaaaaaaa"} {
+		d.maybeCacheProbeJSON(url, info, []byte("not reused"), false)
+		if d.freshProbeJSON(url) != nil {
+			t.Errorf("unnecessary probe dump: %s", url)
+		}
+	}
+	if hit := d.probeCache.getEntry(refresh); !hit.fallback || string(hit.raw) != "updated" {
+		t.Fatal("refresh not retained")
+	}
+	if string(d.freshProbeJSON(first)) != "old" || len(d.probeCache.entries) != probeCacheSize {
+		t.Fatal("a useful probe was evicted")
 	}
 }

@@ -33,6 +33,18 @@ func NewGate(workers, queue int) *Gate {
 	return &Gate{workerLimit: workers, queueLimit: queue}
 }
 
+// TryAcquire admits optional work only when it can run immediately without
+// overtaking any queued job. Like Acquire, the returned release is idempotent.
+func (g *Gate) TryAcquire() (release func(), ok bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.active >= g.workerLimit || len(g.waiters) != 0 {
+		return nil, false
+	}
+	g.active++
+	return g.releaseFunc(), true
+}
+
 func (g *Gate) Acquire(ctx context.Context) (int, func(), error) {
 	return g.AcquireNotify(ctx, nil)
 }

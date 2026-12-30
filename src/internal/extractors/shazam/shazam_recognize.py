@@ -22,7 +22,7 @@ def exception_status(error):
     return "error"
 
 
-async def recognize(path, timeout_seconds):
+async def recognize(path, timeout_seconds, windows):
     from aiohttp_retry import ExponentialRetry
     from shazamio import HTTPClient, Shazam
 
@@ -35,17 +35,35 @@ async def recognize(path, timeout_seconds):
     client = RecognitionHTTPClient(
         retry_options=ExponentialRetry(attempts=2, max_timeout=2, statuses={429, 500, 502, 503, 504})
     )
-    shazam = Shazam(http_client=client)
     try:
-        # max_skew turns answers whose first match is skewed in time or frequency
-        # into a no-match. It filters wrong guesses, but also rejects sped up,
-        # slowed or pitch-shifted audio, which is why the Go caller retries windows.
+        shazam = Shazam(http_client=client)
+        try:
+            while True:
+                result = await recognize_window(shazam, path, timeout_seconds)
+                print(json.dumps(result, ensure_ascii=False), flush=True)
+                if not windows or result["status"] == "unavailable":
+                    return
+                line = sys.stdin.readline()
+                if not line:
+                    return
+                path = json.loads(line)
+        finally:
+            await shazam.close()
+    finally:
+        await client.close()
+
+
+async def recognize_window(shazam, path, timeout_seconds):
+    try:
         result = await asyncio.wait_for(
             shazam.recognize(path, max_skew=1e-3), timeout=timeout_seconds
         )
-    finally:
-        await shazam.close()
-        await client.close()
+    except ImportError:
+        return {"status": "unavailable"}
+    except (TimeoutError, asyncio.TimeoutError):
+        return {"status": "timeout"}
+    except Exception as error:
+        return {"status": exception_status(error)}
     if not isinstance(result, dict):
         return {"status": "error"}
     track = result.get("track")
@@ -70,7 +88,8 @@ def main():
                 timeout_seconds = max(5, min(35, int(sys.argv[2])))
             except ValueError:
                 pass
-        result = asyncio.run(recognize(sys.argv[1], timeout_seconds))
+        asyncio.run(recognize(sys.argv[1], timeout_seconds, sys.argv[3:] == ["--windows"]))
+        return
     except ImportError:
         result = {"status": "unavailable"}
     except (TimeoutError, asyncio.TimeoutError):

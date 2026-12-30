@@ -141,19 +141,15 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	if direct, ok := a.directYouTubePreview(candidate.URL, format, quality); ok {
 		preview.direct, preview.SourceID = direct.direct, direct.SourceID
 	}
+	item := pendingURL{URL: candidate.URL, Preview: preview}
 	if cache {
-		if cached, ok := a.cachedResult(ctx, pendingURL{URL: candidate.URL, Preview: preview}, format, quality); ok {
+		if cached, ok := a.cachedResult(ctx, item, format, quality); ok {
 			return cached, nil
 		}
+	} else {
+		item.Delivery = "zip"
 	}
-	results, err := a.prepareSource(ctx, pendingURL{URL: candidate.URL, Preview: preview}, format, quality, func(ctx context.Context) ([]downloadResult, error) {
-		slot, err := admission.acquire(ctx, a, nil, candidate.URL, format, quality)
-		if err != nil {
-			return nil, err
-		}
-		defer slot()
-		return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), candidate.URL, format, quality, 0, 0, preview, nil)
-	})
+	results, err := a.prepareCollectionSource(ctx, item, format, quality, admission, nil)
 	if err != nil || len(results) == 0 {
 		a.downloader.clearSessions(results)
 		if errors.Is(err, queue.ErrFull) || errors.Is(err, errDiskFull) {

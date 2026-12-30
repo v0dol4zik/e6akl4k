@@ -259,6 +259,12 @@ func (a *app) setURLDelivery(key string, userID, chatID int64, delivery string) 
 	return request, true
 }
 
+func (a *app) isDownloading(userID int64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.activeUser[userID]
+}
+
 func (a *app) beginUserDownload(userID int64) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

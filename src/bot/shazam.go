@@ -1,13 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -66,10 +67,17 @@ func (r *shazamRecognizer) recognize(ctx context.Context, path string) (recogniz
 		return recognizedTrack{}, err
 	}
 	defer cleanup()
+	// Keep the helper private to this recording. Go asks for another window
+	// only when voting (or the quiet-audio fallback) actually needs one.
+	session, err := r.openSession(ctx, segments[0].path)
+	if err != nil {
+		return recognizedTrack{}, err
+	}
+	defer session.close()
 	results := make([]recognizedTrack, 0, len(segments))
 	var recognitionErr error
 	attempt := func(segment recognitionSegment) {
-		track, err := r.recognizeSegment(ctx, segment.path)
+		track, err := session.recognizeSegment(segment.path)
 		if err == nil {
 			results = append(results, track)
 			return
@@ -112,15 +120,55 @@ func (r *shazamRecognizer) recognize(ctx context.Context, path string) (recogniz
 	return recognizedTrack{}, errMusicNotRecognized
 }
 
-func (r *shazamRecognizer) recognizeSegment(ctx context.Context, path string) (recognizedTrack, error) {
-	output, err := runRecognitionCommand(ctx, r.python, "-c", extractors.Shazam, path, strconv.Itoa(12))
+type shazamSession struct {
+	cmd    *exec.Cmd
+	input  io.WriteCloser
+	output io.ReadCloser
+	reader *bufio.Reader
+	first  bool
+}
+
+func (r *shazamRecognizer) openSession(ctx context.Context, first string) (*shazamSession, error) {
+	cmd := recognitionCommand(ctx, r.python, "-c", extractors.Shazam, first, "12", "--windows")
+	in, err := cmd.StdinPipe()
 	if err != nil {
+		return nil, errRecognitionFailed
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		in.Close()
+		return nil, errRecognitionFailed
+	}
+	if err := cmd.Start(); err != nil {
 		if ctx.Err() != nil {
-			return recognizedTrack{}, ctx.Err()
+			return nil, ctx.Err()
 		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			return recognizedTrack{}, errRecognitionUnavailable
+			return nil, errRecognitionUnavailable
 		}
+		return nil, errRecognitionFailed
+	}
+	return &shazamSession{cmd: cmd, input: in, output: out, reader: bufio.NewReaderSize(out, 16*1024), first: true}, nil
+}
+
+func (s *shazamSession) close() {
+	// EOF lets the adapter close its HTTP client. CommandContext also stops
+	// the entire process group if the provider hangs during shutdown.
+	s.input.Close()
+	s.output.Close()
+	_ = s.cmd.Wait()
+}
+
+func (s *shazamSession) recognizeSegment(path string) (recognizedTrack, error) {
+	if !s.first {
+		if err := json.NewEncoder(s.input).Encode(path); err != nil {
+			return recognizedTrack{}, errRecognitionFailed
+		}
+	}
+	s.first = false
+	output, err := s.reader.ReadSlice('\n')
+	if err != nil && err != io.EOF {
+		_ = s.cmd.Cancel()
 		return recognizedTrack{}, errRecognitionFailed
 	}
 	var result struct {
@@ -152,7 +200,7 @@ func (r *shazamRecognizer) recognizeSegment(ctx context.Context, path string) (r
 }
 
 // Killing the process group also stops ffmpeg or any other helper started by Python.
-func runRecognitionCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
+func recognitionCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
@@ -162,6 +210,11 @@ func runRecognitionCommand(ctx context.Context, bin string, args ...string) ([]b
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func runRecognitionCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
+	cmd := recognitionCommand(ctx, bin, args...)
 	stdout := &limitedBuffer{limit: 16 * 1024}
 	stderr := &limitedBuffer{limit: 4 * 1024}
 	cmd.Stdout, cmd.Stderr = stdout, stderr

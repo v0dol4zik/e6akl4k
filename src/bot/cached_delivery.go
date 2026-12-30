@@ -89,7 +89,8 @@ func (a *app) sendCachedResults(chatID int64, results []downloadResult, format, 
 	return report, diskErr
 }
 
-// only local files may enter an archive, so ZIP jobs omit file_id lookups.
+// Never return a bare file_id for ZIP, including size prechecks. Only a
+// preparation worker may try to materialize a local copy.
 func (a *app) cachedPlaylistResult(ctx context.Context, pending pendingURL, item pendingURL, format, quality string) (downloadResult, bool) {
 	if pending.Delivery == "zip" {
 		return downloadResult{}, false

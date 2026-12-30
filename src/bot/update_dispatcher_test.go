@@ -182,3 +182,95 @@ func (s *store) takePersistedUpdate(ctx context.Context, priority bool) (tgbotap
 	job, ok, err := s.takeDispatchJob(ctx, priority)
 	return job.update, ok, err
 }
+
+func TestDownloadAllowsReadOnlyMenuInOrder(t *testing.T) {
+	for _, cmd := range []string{"/help", "/settings"} {
+		t.Run(cmd, func(t *testing.T) {
+			h := newBatchHarness(t)
+			a := h.app
+			a.setLang(10, "en")
+			d := newUpdateDispatcher(5)
+			d.downloading = a.isDownloading
+			submit := func(id int, m *tgbotapi.Message) {
+				t.Helper()
+				if !d.submit(t.Context(), dispatchJob{update: tgbotapi.Update{UpdateID: id, Message: m}}) {
+					t.Fatal("submit")
+				}
+			}
+			submit(1, batchMessage("track"))
+			key, _, _ := d.take()
+			if !a.beginUserDownload(key) {
+				t.Fatal("not admitted")
+			}
+			defer a.finishUserDownload(key)
+			current := &deliveryReceipt{id: 1}
+			a.receipts.Store(key, current)
+			m := lastfmCommand(10, cmd)
+			m.From.LanguageCode = "ru"
+			submit(2, m)
+			submit(3, batchMessage("search"))
+			submit(4, lastfmCommand(10, cmd))
+			if len(d.ready) != 1 {
+				t.Fatal("blocked by download")
+			}
+			k, job, ok := d.take()
+			if !ok || !job.readOnly || job.update.UpdateID != 2 || k != key || !a.handleJob(job) {
+				t.Fatal("wrong job")
+			}
+			if got := h.snapshot(); len(got) != 1 || got[0].method != "sendMessage" || got[0].text == "" {
+				t.Fatalf("menu=%v", got)
+			}
+			if a.receiptFor(key) != current || a.langOrDefault(key) != "en" {
+				t.Fatal("replaced active receipt or language")
+			}
+			d.done(k)
+			if len(d.ready) != 0 {
+				t.Fatal("search or later menu overtook owner")
+			}
+			a.finishUserDownload(key)
+			d.done(key)
+			for _, id := range []int{3, 4} {
+				if len(d.ready) != 1 {
+					t.Fatal("missing update")
+				}
+				k, j, _ := d.take()
+				if j.readOnly || j.update.UpdateID != id {
+					t.Fatal("lost order")
+				}
+				d.done(k)
+			}
+			d.close()
+			if _, _, ok := d.take(); ok {
+				t.Fatal("duplicate dispatch")
+			}
+		})
+	}
+}
+
+func TestPrivateMenuRequiresBarePrivateCommand(t *testing.T) {
+	group := lastfmCommand(10, "/help")
+	group.Chat.Type = "group"
+	for _, m := range []*tgbotapi.Message{group, batchMessage("/help"), lastfmCommand(10, "/settings@other"), lastfmCommand(10, "/settings extra"), lastfmCommand(10, "/edit"), lastfmCommand(10, "/language")} {
+		if privateMenu(tgbotapi.Update{Message: m}) {
+			t.Errorf("unexpected concurrent command %q", m.Text)
+		}
+	}
+	d := newUpdateDispatcher(4)
+	d.downloading = func(int64) bool { return true }
+	for i, m := range []*tgbotapi.Message{batchMessage("download"), lastfmCommand(10, "/help")} {
+		d.submit(t.Context(), dispatchJob{update: tgbotapi.Update{UpdateID: i + 1, Message: m}})
+		if i == 0 {
+			d.take()
+		}
+	}
+	// Finishing the download while the menu waits for a worker must not enqueue it twice.
+	d.done(10)
+	if len(d.ready) != 1 {
+		t.Fatalf("ready=%v", d.ready)
+	}
+	key, job, _ := d.take()
+	d.done(key)
+	if !job.readOnly || len(d.ready) != 0 || len(d.busy) != 0 {
+		t.Fatal("duplicate or leaked work")
+	}
+}

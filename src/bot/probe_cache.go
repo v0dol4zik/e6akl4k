@@ -12,7 +12,7 @@ import (
 )
 
 // probeJSONTTL bounds how long a probe dump may back a download; the format URLs
-// inside grow stale with YouTube-issued signatures, so older hits are ignored.
+// inside can carry expiring CDN signatures, so older hits are ignored.
 const probeJSONTTL = 5 * time.Minute
 
 // probeJSONCache remembers the full dump of a single-track probe so the download
@@ -36,12 +36,13 @@ func newProbeJSONCache() *probeJSONCache {
 }
 
 func (c *probeJSONCache) store(url string, raw []byte, fallback bool) {
-	if c == nil || strings.TrimSpace(url) == "" || len(raw) == 0 || len(raw) > 4<<20 {
+	url = strings.TrimSpace(url)
+	if c == nil || url == "" || len(raw) == 0 || len(raw) > 4<<20 {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.entries) >= probeCacheSize {
+	if _, refreshing := c.entries[url]; !refreshing && len(c.entries) >= probeCacheSize {
 		var oldestKey string
 		oldest := time.Now().Add(time.Hour)
 		for key, entry := range c.entries {
@@ -53,7 +54,7 @@ func (c *probeJSONCache) store(url string, raw []byte, fallback bool) {
 			delete(c.entries, oldestKey)
 		}
 	}
-	c.entries[strings.TrimSpace(url)] = probeJSONEntry{raw: raw, at: time.Now(), fallback: fallback}
+	c.entries[url] = probeJSONEntry{raw: raw, at: time.Now(), fallback: fallback}
 }
 
 // get returns a fresh dump of the track, or nil when it is absent or expired.
@@ -91,7 +92,9 @@ func (d *downloader) maybeCacheProbeJSON(url string, info *mediaInfo, raw []byte
 	if info == nil || info.Type == "playlist" || len(info.Entries) > 0 {
 		return
 	}
-	if info.ID == "" {
+	// runDownload never uses a cached dump for YouTube. Keep space for
+	// providers that do reuse it, and avoid retaining signed YouTube URLs.
+	if info.ID == "" || argsHaveYouTubeTarget([]string{"--", url}) {
 		return
 	}
 	d.probeCache.store(url, bytes.TrimSpace(raw), fallback)

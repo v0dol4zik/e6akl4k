@@ -764,7 +764,12 @@ func (s *store) cleanup(ctx context.Context, ttl time.Duration) error {
 		_, err = s.db.ExecContext(ctx, `DELETE FROM media_stage_samples WHERE created_at < ?`, time.Now().Add(-30*24*time.Hour).Unix())
 	}
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM media_stage_samples WHERE id NOT IN (SELECT id FROM media_stage_samples ORDER BY id DESC LIMIT 50000)`)
+		// Seek the first expired ID rather than building a 50,000-entry
+		// exclusion list on the single SQLite connection. Gaps are allowed;
+		// with 50,000 or fewer rows the subquery returns NULL and deletes none.
+		_, err = s.db.ExecContext(ctx, `DELETE FROM media_stage_samples WHERE id <= (
+   SELECT id FROM media_stage_samples ORDER BY id DESC LIMIT 1 OFFSET 50000
+  )`)
 	}
 	if err == nil {
 		err = s.pruneErrorReports(ctx, time.Now().Add(-errorReportRetention))

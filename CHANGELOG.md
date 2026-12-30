@@ -12,6 +12,19 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Optionally reuse exact YouTube files via the local Bot API for ZIP archives. Use the regular download queue and package only size-checked private copies (`LOCAL_ZIP_CACHE=false` by default).
+- Coalesce concurrent previews of identical SoundCloud short links. Resolve later visits again and keep different query strings separate.
+- Offer optional private exact-title matches from the sender’s own recent YouTube downloads. Keep full search available and shared search pages independent (`HISTORY_SEARCH=false` by default).
+- Trim SQLite stage metrics by the first expired row ID instead of materializing a list of 50,000 retained IDs. Keep the same age and count limits.
+- Start text lookups while Telegram acknowledges the search status. Send choices directly for a warm page without a separate progress message.
+- Let private `/help` and `/settings` use an available update worker during an active download. Keep pending actions in order and leave the delivery receipt untouched.
+- Prepare a second batch cover only when a spare lookup slot is available. Send covers and report failures in input order.
+- Release the shared download slot before sending a private tag edit. Keep a separate bounded upload slot and the disk reservation through delivery.
+- Reuse the Shazam client within one voice message, retaining early agreement and quiet-recording retries.
+- Optionally deliver the first pair of tracks early for eligible 3–10 track selections (`SHORT_PLAYLIST_STREAM=true`). Preserve album grouping by default.
+- Reserve in-memory probe entries for reusable downloads. YouTube dumps and duplicate refreshes no longer evict other sources.
+- Use lightweight YouTube metadata for eligible links in a batch before format selection. Retain the lookup limit, full probe fallback and delivery order.
+- Limit single YouTube downloads to one minute before first progress across retries and 30 seconds without further data. Leave active transfers and postprocessing alone. Cancel Yandex backoffs promptly and skip retries that cannot fit the request deadline.
 - Decode single YouTube WebM/Opus tracks in a separate process for MP3 BEST when the download and archive queues are otherwise idle. Set `YOUTUBE_MP3_SPLIT=false` to keep one process. Optional amd64 builds (`BUILD_FAST_LAME=1`) can include a private LAME 3.100 for x86-64-v3 hosts without replacing the system library.
 - Prepare WebP artwork during existing availability waits. Write MP3 tags and JPEG artwork in one stream-copy pass when possible. Keep the standard processors for chapters and fallbacks.
 - Show HTTP timings for uncached YouTube searches and MP3 extraction in `/perf last`, including cache reads, Deno and PO token calls when observed. Separate response headers from the first data block on unambiguous HTTP transfers.
@@ -24,6 +37,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Fixed
 
+- Avoid repeating an exact artist prefix in Telegram track titles, captions and filenames. Keep version suffixes and the original metadata for matching.
 - Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.
 
 ## [v2026.12.14] - 2026-12-14

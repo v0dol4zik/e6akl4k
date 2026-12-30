@@ -12,20 +12,22 @@ import (
 // updateDispatcher preserves Telegram update order for a user while allowing
 // unrelated users to be handled concurrently.
 type updateDispatcher struct {
-	mu       sync.Mutex
-	changed  *sync.Cond
-	capacity int
-	closed   bool
-	queued   int
-	active   int
-	pending  map[int64][]dispatchJob
-	ready    []int64
-	busy     map[int64]bool
+	mu          sync.Mutex
+	changed     *sync.Cond
+	capacity    int
+	closed      bool
+	queued      int
+	active      int
+	pending     map[int64][]dispatchJob
+	ready       []int64
+	busy        map[int64]int
+	downloading func(int64) bool
 }
 
 type dispatchJob struct {
 	update   tgbotapi.Update
 	received time.Time
+	readOnly bool // reserved for a private menu beside an active download
 }
 
 func newUpdateDispatcher(capacity int) *updateDispatcher {
@@ -35,7 +37,7 @@ func newUpdateDispatcher(capacity int) *updateDispatcher {
 	d := &updateDispatcher{
 		capacity: capacity,
 		pending:  make(map[int64][]dispatchJob),
-		busy:     make(map[int64]bool),
+		busy:     make(map[int64]int),
 	}
 	d.changed = sync.NewCond(&d.mu)
 	return d
@@ -60,11 +62,34 @@ func (d *updateDispatcher) submit(ctx context.Context, job dispatchJob) bool {
 	wasEmpty := len(d.pending[key]) == 0
 	d.pending[key] = append(d.pending[key], job)
 	d.queued++
-	if wasEmpty && !d.busy[key] {
-		d.ready = append(d.ready, key)
-		d.changed.Signal()
+	if wasEmpty {
+		d.schedule(key)
 	}
 	return true
+}
+
+// schedule considers only the head of the owner's FIFO. One informational
+// command may share a worker pool with a long-running download. The next
+// mutating update must wait for BOTH handlers, regardless of completion order.
+func (d *updateDispatcher) schedule(key int64) {
+	jobs := d.pending[key]
+	if len(jobs) == 0 || jobs[0].readOnly {
+		return
+	} // already scheduled beside a download
+	if d.busy[key] > 0 {
+		if d.busy[key] != 1 || !privateMenu(jobs[0].update) || d.downloading == nil || !d.downloading(key) {
+			return
+		}
+		jobs[0].readOnly = true
+	}
+	d.ready = append(d.ready, key)
+	d.changed.Signal()
+}
+
+func privateMenu(u tgbotapi.Update) bool {
+	m := u.Message
+	return m != nil && m.From != nil && inOwnPrivateChat(m, m.From.ID) &&
+		(m.Text == "/help" || m.Text == "/settings") && m.IsCommand() && m.Entities[0].Length == len(m.Text)
 }
 
 func (d *updateDispatcher) take() (int64, dispatchJob, bool) {
@@ -87,17 +112,18 @@ func (d *updateDispatcher) take() (int64, dispatchJob, bool) {
 	}
 	d.queued--
 	d.active++
-	d.busy[key] = true
+	d.busy[key]++
 	d.changed.Broadcast()
 	return key, job, true
 }
 
 func (d *updateDispatcher) done(key int64) {
 	d.mu.Lock()
-	delete(d.busy, key)
-	if len(d.pending[key]) > 0 {
-		d.ready = append(d.ready, key)
+	d.busy[key]--
+	if d.busy[key] == 0 {
+		delete(d.busy, key)
 	}
+	d.schedule(key)
 	if d.active > 0 {
 		d.active--
 	}

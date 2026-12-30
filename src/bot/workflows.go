@@ -198,15 +198,31 @@ func (a *app) handlePrivateSearch(message *tgbotapi.Message, query, lang string)
 		return
 	}
 	operation := a.currentTiming(message.From.ID).begin("single", "text")
-	status := a.sendText(message.Chat.ID, locale.Text("searching", lang), "HTML", nil)
-	a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, status, false, 0)
+	if !a.offerHistoryResults(message, query, lang, operation) {
+		a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, nil, false, 0)
+	}
 }
 
 func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int64, query, lang string, status *tgbotapi.Message, resolved bool, expectedDuration int) {
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 	defer cancel()
 	ctx = withMediaOperation(ctx, operation)
+	// Only a plain text search needs a new progress message. The cache peek
+	// is a UI hint, not a second source of results: runRankedLookup still owns
+	// expiry, shared work, ranking and timing. Join the send before editing it.
+	var progress chan *tgbotapi.Message
+	if operation.entry == "text" && status == nil {
+		if _, warm := a.searches.get(searchKey(query)); !warm {
+			progress = make(chan *tgbotapi.Message, 1)
+			go func() {
+				progress <- a.sendTextContext(ctx, chatID, locale.Text("searching", lang), "HTML", nil)
+			}()
+		}
+	}
 	candidates, err := a.runRankedLookup(ctx, query, expectedDuration)
+	if progress != nil {
+		status = <-progress
+	}
 	if a.finishLookupStop(ctx, chatID, status, lang, err) {
 		return
 	}
@@ -220,10 +236,15 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 		a.replaceStatusText(chatID, status, locale.Text("search_error", lang))
 		return
 	}
+	a.showSearchCandidates(ctx, operation, chatID, userID, lang, status, resolved, candidates, "")
+}
+
+func (a *app) showSearchCandidates(ctx context.Context, operation *mediaOperation, chatID, userID int64, lang string, status *tgbotapi.Message, resolved bool, candidates []inlineCandidate, moreQuery string) {
 	if a.store != nil {
 		a.store.increment(a.ctx, "searches")
 	}
 	keys := make([]string, 0, len(candidates))
+	visible := make([]inlineCandidate, 0, len(candidates))
 	for _, item := range candidates {
 		seconds := inlineDurationSeconds(item.Duration)
 		sourceID, extractor := item.SourceID, item.Extractor
@@ -234,8 +255,13 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 			}
 		}
 		preview := mediaPreview{URL: item.URL, Title: item.Title, Artist: item.Artist, Duration: item.Duration, DurationSeconds: seconds, TrackCount: 1, SourceID: sourceID, Extractor: extractor}
-		key, keyErr := a.storeURL(pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation})
+		pending := pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation}
+		if len(keys) == 0 {
+			pending.moreQuery = moreQuery
+		}
+		key, keyErr := a.storeURL(pending)
 		if keyErr == nil {
+			visible = append(visible, item)
 			keys = append(keys, key)
 		}
 	}
@@ -244,7 +270,11 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 		return
 	}
 	prefix := searchResultsHeader(resolved, lang)
-	keyboard := searchKeyboard(keys, candidates, lang)
+	keyboard := searchKeyboard(keys, visible, lang)
+	if moreQuery != "" {
+		prefix = locale.Text("search_history", lang)
+		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("search_more", lang), "ytmore:"+keys[0])))
+	}
 	shown := a.showChoiceKeyboard(chatID, status, prefix, keyboard, keys...)
 	logMediaStageContext(ctx, "search_results", "telegram", operation.started, 0, shown)
 }
@@ -593,7 +623,7 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 		if telegramAudioFormat(format) {
 			progress := newUploadBatchProgress(ctx, reporter, info.Size())
 			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, uploadFileForResult(result, progress))
-			audio.Title, audio.Performer = result.Title, result.Artist
+			audio.Title, audio.Performer = displayTrackTitle(result.Artist, result.Title), result.Artist
 			uploadStarted := time.Now()
 			sent, sendErr := telegram.SendContext(progress.ctx, a.bot, audio)
 			progress.cancel()
@@ -660,7 +690,7 @@ func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAud
 		return confirmedDocument(message), err
 	}
 	audio := tgbotapi.NewAudio(chatID, tgbotapi.FileID(entry.FileID))
-	audio.Title, audio.Performer = entry.Title, entry.Artist
+	audio.Title, audio.Performer = displayTrackTitle(entry.Artist, entry.Title), entry.Artist
 	audio.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 	audio.ParseMode = "HTML"
 	message, err := telegram.SendContext(ctx, a.bot, audio)
@@ -869,7 +899,7 @@ func batchPreviewText(previews []mediaPreview, failed []string, lang string) str
 }
 
 func batchTrackLabel(preview mediaPreview) string {
-	label := html.EscapeString(shortenRunes(firstNonEmpty(preview.Title, preview.URL, "Unknown"), 80))
+	label := html.EscapeString(shortenRunes(firstNonEmpty(displayTrackTitle(preview.Artist, preview.Title), preview.URL, "Unknown"), 80))
 	if preview.Artist != "" {
 		label = html.EscapeString(shortenRunes(preview.Artist, 60)) + " — " + label
 	}
@@ -923,7 +953,7 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 			preview = pending.BatchPreviews[i]
 		}
 		reporter.stage(locale.Text("batch_progress", lang, "current", strconv.Itoa(i+1), "total", strconv.Itoa(total), "title", html.EscapeString(shortenRunes(firstNonEmpty(preview.Title, rawURL), 80))))
-		item := pendingURL{URL: rawURL, ChatID: pending.ChatID, UserID: pending.UserID, Preview: preview}
+		item := pendingURL{URL: rawURL, ChatID: pending.ChatID, UserID: pending.UserID, Preview: preview, Delivery: pending.Delivery}
 		if pending.Delivery != "zip" {
 			if delivered, handled, err := a.sendBatchCached(ctx, chatID, i+1, item, format, quality, lang); handled {
 				if err != nil {

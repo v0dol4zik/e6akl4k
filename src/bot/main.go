@@ -77,6 +77,7 @@ func (r *deliveryReport) add(other deliveryReport) {
 }
 
 type pendingURL struct {
+	moreQuery  string         // transient: full-search action for a private history match
 	feedback   *cacheFeedback // transient; never persisted in delivery receipts
 	operation  *mediaOperation
 	confirmed  map[int]bool // original positions carried across a retry button
@@ -112,6 +113,7 @@ type app struct {
 	cfg           config
 	store         *store
 	downloads     *queue.Gate
+	editUploads   *queue.Gate
 	lookups       *queue.Gate
 	archives      *queue.Gate
 	disk          *diskBudget
@@ -120,6 +122,7 @@ type app struct {
 	flights       flightGroup
 	searches      searchCache
 	sourceFlights sourceFlightGroup
+	shortLinks    sharedFlights[mediaPreview]
 	metrics       metricsCache
 	pollStatus    *updatePollStatus
 	receipts      sync.Map // normal update owner -> *deliveryReceipt
@@ -175,6 +178,7 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 		cfg:           cfg,
 		store:         state,
 		downloads:     queue.NewGate(cfg.DownloadWorkers, cfg.DownloadQueueSize),
+		editUploads:   queue.NewGate(cfg.DownloadWorkers, 0),
 		lookups:       queue.NewGate(cfg.LookupWorkers, cfg.LookupQueueSize),
 		archives:      queue.NewGate(cfg.ArchiveWorkers, cfg.ArchiveQueueSize),
 		limiter:       queue.NewRateLimiter(cfg.RateLimit, cfg.RateWindow),
@@ -216,6 +220,12 @@ func (a *app) handleJob(job dispatchJob) (success bool) {
 			success = receipt.complete() || (receipt != nil && receipt.noticeDelivered)
 		}
 	}()
+	// This menu is already in the persisted queue. It must not replace the
+	// active delivery receipt, observe a new profile, or change preferences.
+	if job.readOnly && privateMenu(update) {
+		a.showInfoMenu(update.Message, a.langOrDefault(update.Message.From.ID))
+		return true
+	}
 	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {
 		owner := updateOwnerKey(update)
 		receipt = &deliveryReceipt{store: a.store, timing: timing, id: update.UpdateID, Confirmed: make(map[int]bool)}
@@ -274,10 +284,8 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 			a.sendText(message.Chat.ID, a.guideText("welcome", lang), "HTML", nil)
 		case "language":
 			a.sendText(message.Chat.ID, locale.ChooseLanguageText, "", languageKeyboard())
-		case "help":
-			a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
-		case "settings":
-			a.sendText(message.Chat.ID, a.settingsText(userID, lang), "HTML", settingsKeyboard(lang))
+		case "help", "settings":
+			a.showInfoMenu(message, lang)
 		case "edit":
 			a.startTagEdit(message, lang)
 		case "history":
@@ -508,6 +516,8 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handlePendingCancel(callback)
 	case strings.HasPrefix(data, "delivery:"):
 		a.handleDeliveryChoice(callback)
+	case strings.HasPrefix(data, "ytmore:"):
+		a.searchBeyondHistory(callback)
 	case strings.HasPrefix(data, "pick:"):
 		a.handleSearchPick(callback)
 	case strings.HasPrefix(data, "range:"):
@@ -837,7 +847,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			a.sendText(chatID, locale.Text("playlist_size_preflight", lang, "count", strconv.Itoa(len(earlyOversized)), "format", formatName(format, quality), "limit", humanSize(a.fileLimit(), lang)), "", nil)
 		}
 	}
-	if batchedPlaylistDelivery(pending, format, quality) {
+	if batchedPlaylistDelivery(pending, format, quality) || (playlistCount <= playlistBatchTracks && a.streamablePlaylist(pending)) {
 		var report deliveryReport
 		var batchErr error
 		if pending.Delivery == "zip" {
@@ -1016,7 +1026,7 @@ func singleRequest(pending pendingURL) *pendingURL {
 func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, status *tgbotapi.Message, reporter *statusReporter) (deliveryReport, error) {
 	var report deliveryReport
 	var err error
-	if streamablePlaylist(pending) {
+	if a.streamablePlaylist(pending) {
 		report, err = a.streamPlaylist(ctx, chatID, pending, format, quality, lang, reporter)
 	} else {
 		report, err = a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(ctx context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
@@ -1343,6 +1353,15 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 	a.store.increment(a.ctx, "cache_hits")
 }
 
+func (a *app) showInfoMenu(message *tgbotapi.Message, lang string) {
+	switch message.Command() {
+	case "help":
+		a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
+	case "settings":
+		a.sendText(message.Chat.ID, a.settingsText(message.From.ID, lang), "HTML", settingsKeyboard(lang))
+	}
+}
+
 func (a *app) settingsText(userID int64, lang string) string {
 	format, quality, _ := a.getPreference(userID)
 	return locale.Text("settings_title", lang) + "\n" + locale.Text("settings_current", lang, "value", preferenceLabel(format, quality, lang))
@@ -1571,7 +1590,7 @@ groups:
 			input := tgbotapi.NewInputMediaAudio(uploadFileForResult(item.result, progress))
 			input.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			input.ParseMode = "HTML"
-			input.Title = firstNonEmpty(item.result.Title, strings.TrimSuffix(filepath.Base(item.result.FilePath), filepath.Ext(item.result.FilePath)))
+			input.Title = firstNonEmpty(displayTrackTitle(item.result.Artist, item.result.Title), strings.TrimSuffix(filepath.Base(item.result.FilePath), filepath.Ext(item.result.FilePath)))
 			input.Performer = item.result.Artist
 			input.Duration = inlineDurationSeconds(item.result.Duration)
 			media = append(media, input)
@@ -1582,7 +1601,7 @@ groups:
 		if len(batch) == 1 {
 			audio := tgbotapi.NewAudio(chatID, uploadFileForResult(batch[0].result, progress))
 			audio.Caption, audio.ParseMode = buildCaption(batch[0].result, batch[0].size, format, lang, batch[0].index+1, len(results)), "HTML"
-			audio.Title, audio.Performer = batch[0].result.Title, batch[0].result.Artist
+			audio.Title, audio.Performer = displayTrackTitle(batch[0].result.Artist, batch[0].result.Title), batch[0].result.Artist
 			message, err := telegram.SendContext(progress.ctx, a.bot, audio)
 			sendErr = err
 			delivered = []tgbotapi.Message{message}
@@ -1619,7 +1638,7 @@ groups:
 			for _, item := range batch {
 				fallbackProgress := newUploadBatchProgress(ctx, reporter, item.size)
 				audio := tgbotapi.NewAudio(chatID, uploadFileForResult(item.result, fallbackProgress))
-				audio.Title, audio.Performer = item.result.Title, item.result.Artist
+				audio.Title, audio.Performer = displayTrackTitle(item.result.Artist, item.result.Title), item.result.Artist
 				audio.Caption, audio.ParseMode = buildCaption(item.result, item.size, format, lang, item.index+1, len(results)), "HTML"
 				fallbackStarted := time.Now()
 				message, err := telegram.SendContext(fallbackProgress.ctx, a.bot, audio)

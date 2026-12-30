@@ -965,9 +965,14 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	} else {
 		progressFile := filepath.Join(sessionDir, "progress.log")
 		_, stderr, err = d.runWithProgress(ctx, argsFor(selected, progressFile), progressFile, progress, total)
-		for attempt := 1; attempt <= 4 && yandexTransientNetworkFailure([]string{"--", url}, stderr+"\n"+errorText(err), ctx); attempt++ {
+		for attempt := 1; attempt <= 4 && err != nil && yandexTransientNetworkFailure([]string{"--", url}, stderr+"\n"+errorText(err), ctx); attempt++ {
 			log.Printf("Временный сбой Яндекс Музыки, повторяю загрузку, попытка %d из 4", attempt)
-			time.Sleep(time.Duration(attempt) * time.Second)
+			if !waitYandexRetry(ctx, attempt) {
+				if ctx.Err() != nil {
+					return "", context.Cause(ctx)
+				}
+				break
+			}
 			for _, path := range regularFilePaths(sessionDir) {
 				_ = os.Remove(path)
 			}
@@ -1029,6 +1034,11 @@ func (d *downloader) runWithProgress(ctx context.Context, args []string, manifes
 // and then with cookies on an explicit login request or repeated media 403
 // when the operator configured a PO token provider.
 func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []int, progressFile string) []string, sessionDir, manifest string, selected []int, playlist bool, progress downloadProgress, total int) (string, error) {
+	if !playlist {
+		var stop func()
+		ctx, stop = withYouTubeTransferBudget(ctx)
+		defer stop()
+	}
 	progressFile := filepath.Join(sessionDir, "progress.log")
 	clients := [2]string{firstNonEmpty(d.youtubeClients, "default"), "default"}
 	// Keep two distinct choices when the configured first pass already uses yt-dlp's defaults.
@@ -1106,6 +1116,9 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 		if err == nil && clients[0] != clients[1] {
 			d.youtubeAlternateFirst.Store(!alternateFirst)
 		}
+	}
+	if errors.Is(err, errYouTubeStalled) {
+		return errYouTubeStalled.Error(), err
 	}
 	return stderr, err
 }
@@ -1366,9 +1379,14 @@ func (d *downloader) run(ctx context.Context, args ...string) ([]byte, string, e
 		firstArgs = argsBeforeSeparator(args, "--cookies", cookies)
 	}
 	stdout, stderr, err := d.runOnce(ctx, firstArgs)
-	for attempt := 1; attempt <= 4 && !routed && yandexTransientNetworkFailure(args, stderr+"\n"+errorText(err), ctx); attempt++ {
+	for attempt := 1; attempt <= 4 && err != nil && !routed && yandexTransientNetworkFailure(args, stderr+"\n"+errorText(err), ctx); attempt++ {
 		log.Printf("Временный сбой Яндекс Музыки, повторяю чтение источника, попытка %d из 4", attempt)
-		time.Sleep(time.Duration(attempt) * time.Second)
+		if !waitYandexRetry(ctx, attempt) {
+			if ctx.Err() != nil {
+				return nil, "", context.Cause(ctx)
+			}
+			break
+		}
 		stdout, stderr, err = d.runOnce(ctx, firstArgs)
 	}
 	if err != nil && ctx.Err() == nil && newgroundsTarget(args) != "" && isForbiddenFailure(stderr) {

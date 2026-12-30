@@ -311,9 +311,7 @@ func (a *app) handleCoverCallback(callback *tgbotapi.CallbackQuery) {
 		a.sendText(userID, locale.Text("action_unavailable", lang), "", nil)
 		return
 	}
-	for _, link := range links {
-		a.runExportJob(chatID, userID, link, lang, true)
-	}
+	a.runExportJobs(chatID, userID, links, lang, true)
 }
 
 // handleExportCommand serves /export and /cover. The link comes from the arguments or from
@@ -337,45 +335,91 @@ func (a *app) handleExportCommand(message *tgbotapi.Message, lang string, cover 
 	a.runExportJob(message.Chat.ID, message.From.ID, rawURL, lang, cover)
 }
 
-// runExportJob fetches a tracklist or a cover inside a lookup slot and reports the outcome in
-// place of a status message.
 func (a *app) runExportJob(chatID, userID int64, rawURL, lang string, cover bool) {
+	a.runExportJobs(chatID, userID, []string{rawURL}, lang, cover)
+}
+
+// runExportJobs keeps Telegram sends and errors in input order. For covers
+// only, prepare one more image if a second lookup slot is immediately free.
+// Keep each slot until delivery to bound memory even when Telegram is slow.
+func (a *app) runExportJobs(chatID, userID int64, links []string, lang string, cover bool) {
 	stage, working := "export", "export_working"
 	if cover {
 		stage, working = "cover", "cover_working"
 	}
-	status := a.sendText(chatID, locale.Text(working, lang), "HTML", nil)
-	ctx, cancel := context.WithTimeout(a.ctx, exportTimeout)
-	defer cancel()
-	_, release, err := a.lookups.Acquire(ctx)
-	if err != nil {
-		if errors.Is(err, queue.ErrFull) && a.store != nil {
-			a.store.increment(a.ctx, "queue_rejected")
+	finish := func(link string, status *tgbotapi.Message, err error) {
+		if err != nil {
+			a.exportFailed(chatID, userID, link, stage, lang, status, err)
+			return
 		}
 		a.deleteStatusMessage(status)
-		a.handleQueueError(chatID, lang, err, errorReport{Stage: stage, UserID: userID, URL: rawURL})
-		return
+		if a.store != nil {
+			a.store.increment(a.ctx, stage+"s")
+		}
 	}
-	if cover {
-		var image coverImage
-		if image, err = a.coverFor(ctx, rawURL); err == nil {
+	for len(links) > 0 && a.ctx.Err() == nil {
+		link := links[0]
+		links = links[1:]
+		status := a.sendText(chatID, locale.Text(working, lang), "HTML", nil)
+		ctx, cancel := context.WithTimeout(a.ctx, exportTimeout)
+		_, release, err := a.lookups.Acquire(ctx)
+		if err != nil {
+			cancel()
+			if errors.Is(err, queue.ErrFull) && a.store != nil {
+				a.store.increment(a.ctx, "queue_rejected")
+			}
+			a.deleteStatusMessage(status)
+			a.handleQueueError(chatID, lang, err, errorReport{Stage: stage, UserID: userID, URL: link})
+			continue
+		}
+		if !cover {
+			result, err := a.exportTracklist(ctx, link)
+			cancel()
+			if err == nil {
+				err = a.sendExport(chatID, result, lang)
+			}
+			release()
+			finish(link, status, err)
+			continue
+		}
+		var next chan coverResult
+		var releaseNext func()
+		if len(links) > 0 {
+			if spare, ok := a.lookups.TryAcquire(); ok {
+				releaseNext = spare
+				next = make(chan coverResult, 1)
+				go func(url string) {
+					other, stop := context.WithTimeout(a.ctx, exportTimeout)
+					defer stop()
+					image, err := a.coverFor(other, url)
+					next <- coverResult{image, err}
+				}(links[0])
+			}
+		}
+		image, err := a.coverFor(ctx, link)
+		cancel()
+		if err == nil {
 			err = a.sendCover(chatID, image, lang)
 		}
-	} else {
-		var result exportResult
-		if result, err = a.exportTracklist(ctx, rawURL); err == nil {
-			err = a.sendExport(chatID, result, lang)
+		release()
+		finish(link, status, err)
+		if next != nil {
+			result := <-next
+			if a.ctx.Err() == nil {
+				if result.err == nil {
+					result.err = a.sendCover(chatID, result.image, lang)
+				}
+				finish(links[0], nil, result.err)
+			}
+			releaseNext()
+			links = links[1:]
 		}
 	}
-	release()
-	if err != nil {
-		a.exportFailed(chatID, userID, rawURL, stage, lang, status, err)
-		return
-	}
-	a.deleteStatusMessage(status)
-	if a.store != nil {
-		a.store.increment(a.ctx, stage+"s")
-	}
+}
+
+type coverResult struct {
+	image coverImage
+	err   error
 }
 
 // exportFailed explains a failed export or cover. Unsupported links and missing covers are the

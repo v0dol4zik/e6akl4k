@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"math"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ const mediaEventPrefix = "__MUSICBOT_EVENT__/"
 // yt-dlp's own hooks delimit transfer and postprocessing without logging its
 // URLs or retaining progress output. Each process handles its playlist in order.
 type downloadEvents struct {
+	youtubeTimer                   *time.Timer
 	mu                             sync.Mutex
 	ctx                            context.Context
 	source, format, quality        string
@@ -59,8 +61,21 @@ func (s *downloadEventStream) close() {
 	}
 }
 
+type youtubeTransferTimerKey struct{}
+
+var errYouTubeStalled = errors.New("YouTube audio transfer timed out")
+
+// One first-byte deadline covers extraction and all client retries of a single
+// video. Advancing byte counts extend it; encoding and tagging are not network I/O.
+func withYouTubeTransferBudget(parent context.Context) (context.Context, func()) {
+	ctx, cancel := context.WithCancelCause(parent)
+	timer := time.AfterFunc(time.Minute, func() { cancel(errYouTubeStalled) })
+	return context.WithValue(ctx, youtubeTransferTimerKey{}, timer), func() { timer.Stop(); cancel(nil) }
+}
+
 func newDownloadEvents(ctx context.Context, args []string) *downloadEvents {
 	e := &downloadEvents{ctx: ctx, preparedAt: time.Now()}
+	e.youtubeTimer, _ = ctx.Value(youtubeTransferTimerKey{}).(*time.Timer)
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
 		case "--print":
@@ -148,12 +163,18 @@ func (e *downloadEvents) event(line string) {
 				e.timing.firstSeen = true
 				e.timing.first, e.timing.firstOK = progressElapsed(elapsed)
 			}
+			if e.youtubeTimer != nil && !e.transferAt.IsZero() {
+				e.youtubeTimer.Reset(30 * time.Second)
+			}
 		}
 	case strings.HasPrefix(event, "finished:"):
 		raw, elapsed, _ := strings.Cut(strings.TrimPrefix(event, "finished:"), ":")
 		size, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || size < 0 || e.transferAt.IsZero() {
 			return
+		}
+		if e.youtubeTimer != nil {
+			e.youtubeTimer.Stop()
 		}
 		e.size = size
 		e.postAt = time.Now()
