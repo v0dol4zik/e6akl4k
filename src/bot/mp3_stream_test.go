@@ -38,7 +38,7 @@ func TestStreamMP3(t *testing.T) {
 		}
 		return string(out)
 	}
-	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=seed=17:d=4:r=48000", "-c:a", "libopus", media)
+	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=seed=17:d=4:r=48000", "-c:a", "libopus", "-b:a", "192k", "-vbr", "off", media)
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=seed=17:d=4:r=8000", "-c:a", "aac", aac)
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover)
 	webp := filepath.Join(root, "cover.webp")
@@ -47,11 +47,31 @@ func TestStreamMP3(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	waitForMarker := func(path, token string) {
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), token) {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Errorf("no %q in %s during transfer", token, path)
+	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/noise.webm":
 			requests.Add(1)
+			if r.URL.Query().Has("resume") {
+				const offset = 32*1024 + 19 // Disconnect mid-block.
+				if header := r.Header.Get("Range"); header == "" {
+					w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+					_, _ = w.Write(data[:offset])
+					return
+				} else if header != fmt.Sprintf("bytes=%d-", offset) {
+					t.Errorf("unexpected resume range %q", header)
+				}
+			}
 			if delay := r.URL.Query().Get("pause"); delay != "" {
 				if delay == "headers" {
 					time.Sleep(220 * time.Millisecond)
@@ -66,18 +86,16 @@ func TestStreamMP3(t *testing.T) {
 					// One default yt-dlp block should suffice to start FFmpeg.
 					_, _ = w.Write(data[:1024])
 					w.(http.Flusher).Flush()
-					deadline := time.Now().Add(5 * time.Second)
-					for {
-						if _, err := os.Stat(os.Getenv("MARKER")); err == nil {
-							break
-						}
-						if time.Now().After(deadline) {
-							t.Error("encoder did not start during transfer")
-							break
-						}
-						time.Sleep(10 * time.Millisecond)
-					}
-					_, _ = w.Write(data[1024:])
+					waitForMarker(os.Getenv("MARKER"), "")
+					// After a fast burst, progress must not wait for a full block.
+					_, _ = w.Write(data[1024 : 31*1024])
+					w.(http.Flusher).Flush()
+					log := os.Getenv("READ_LOG")
+					waitForMarker(log, mediaEventPrefix+"downloading:31744:")
+					_, _ = w.Write(data[31*1024 : 32*1024])
+					w.(http.Flusher).Flush()
+					waitForMarker(log, mediaEventPrefix+"downloading:32768:")
+					_, _ = w.Write(data[32*1024:])
 					return
 				}
 				_, _ = w.Write(data)
@@ -117,7 +135,14 @@ fi
 # The loopback transfer itself can take just 3 ms. Give Go time to
 # consume before_dl before the independent progress.elapsed clock starts.
 # A later available_at still governs the two WebP countdown cases.
-exec "$REAL_YT_DLP" "${@:1:$#-2}" --sleep-interval 0.1 --proxy '' --load-info-json "$FIXTURE"
+set -- "${@:1:$#-2}" --sleep-interval 0.1 --proxy '' --load-info-json "$FIXTURE"
+if [[ -n "$READ_LOG" ]]; then
+  # Match the image's urllib backend and expose every completed HTTP read.
+  set -o pipefail
+  "$REAL_YT_DLP" "$@" --compat-options prefer-legacy-http-handler --progress-delta 0 2>&1 | tee "$READ_LOG"
+  exit
+fi
+exec "$REAL_YT_DLP" "$@"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -170,6 +195,7 @@ exec "$REAL_FFMPEG" "$@"
 		{"split_encoder", "best", true, false},
 		{"serial_128", "128", false, false}, {"stream_128", "128", true, true},
 		{"serial_320", "320", false, false}, {"split_320", "320", true, true},
+		{"resume_320", "320", true, true},
 		{"wrong_bitrate", "320", true, false}, {"wrong_both", "320", true, false},
 		{"serial_aac", "320", false, false}, {"aac", "320", true, false},
 		{"serial_webp", "best", false, false}, {"webp", "best", true, true}, {"webp_retry", "best", true, true},
@@ -186,6 +212,8 @@ exec "$REAL_FFMPEG" "$@"
 			base["url"] = srv.URL + "/noise.webm?pause=body"
 		case "stream_128", "split_320":
 			base["url"] = srv.URL + "/noise.webm?pause=encoder"
+		case "resume_320":
+			base["url"] = srv.URL + "/noise.webm?resume"
 		}
 		base["thumbnail"] = srv.URL + "/cover.jpg"
 		delete(base, "available_at")
@@ -219,6 +247,11 @@ exec "$REAL_FFMPEG" "$@"
 		marker := filepath.Join(dir, "started")
 		t.Setenv("MARKER", marker)
 		t.Setenv("SCENARIO", tc.name)
+		var readLog string
+		if tc.overlap && tc.quality != "best" {
+			readLog = marker + ".progress"
+		}
+		t.Setenv("READ_LOG", readLog)
 		split := strings.HasPrefix(tc.name, "split")
 		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled, canSplitMP3: func() bool { return split }}
 		preview := mediaPreview{URL: raw, SourceID: id, direct: true, TrackCount: 1, DurationSeconds: 4}
@@ -234,11 +267,18 @@ exec "$REAL_FFMPEG" "$@"
 			t.Fatalf("%s: %+v %v", tc.name, results, err)
 		}
 		defer d.clearSessions(results)
-		if n := requests.Swap(0); n != 1 {
+		wantRequests := int32(1)
+		if tc.name == "resume_320" {
+			wantRequests++
+		}
+		if n := requests.Swap(0); n != wantRequests {
 			t.Fatalf("%s: %d media fetches", tc.name, n)
 		}
 		if _, err := os.Stat(marker); (err == nil) != (tc.enabled && variant != "aac") {
 			t.Fatalf("%s: stream attempt=%v", tc.name, err)
+		}
+		if readLog != "" {
+			checkMP3ReadSizes(t, readLog, len(data))
 		}
 		if tc.name == "wrong_both" {
 			if attempts, err := os.ReadFile(marker + ".wrong"); err != nil || string(attempts) != "attempt\nattempt\n" {
@@ -339,6 +379,29 @@ exec "$REAL_FFMPEG" "$@"
 		} else if summary != reference[key] {
 			t.Fatalf("%s: %s != %s", tc.name, summary, reference[key])
 		}
+	}
+}
+
+func checkMP3ReadSizes(t *testing.T, path string, size int) {
+	t.Helper()
+	log, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var previous, largest int
+	for line := range strings.Lines(string(log)) {
+		var downloaded int
+		if _, err := fmt.Sscanf(line, mediaEventPrefix+"downloading:%d:", &downloaded); err != nil {
+			continue
+		}
+		if previous == 0 && downloaded != 1024 {
+			t.Fatalf("first read = %d bytes", downloaded)
+		}
+		largest = max(largest, downloaded-previous)
+		previous = downloaded
+	}
+	if previous != size || largest <= 1024 || largest > 16*1024 {
+		t.Fatalf("received %d/%d bytes, largest read = %d", previous, size, largest)
 	}
 }
 

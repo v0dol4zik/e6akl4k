@@ -7,6 +7,9 @@ import subprocess
 import threading
 import time
 from contextlib import ExitStack, suppress
+from functools import partial
+from http.client import HTTPResponse
+from weakref import proxy
 
 from yt_dlp.postprocessor import (
     EmbedThumbnailPP, FFmpegExtractAudioPP, FFmpegMetadataPP, FFmpegPostProcessor,
@@ -32,6 +35,8 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         if bitrate is not None:
             from .mp3_bitrate import MusicBotMP3BitratePP
             self.fixed = MusicBotMP3BitratePP(downloader, bitrate)
+            self._dl = downloader.dl
+            downloader.dl = self._download
         downloader.add_progress_hook(self._progress)
         downloader.add_close_hook(self._discard)
         downloader.params['final_ext'] = 'mp3'
@@ -63,6 +68,32 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
                 ms = int((time.monotonic() - start) * 1000)
                 self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:{name}:{ms}')
 
+    def _download(self, name, info, subtitle=False, test=False):
+        if subtitle or test or not _is_opus_track(info) or info.get('protocol') not in ('http', 'https'):
+            return self._dl(name, info, subtitle=subtitle, test=test)
+        ydl = self._downloader
+        urlopen = ydl.urlopen
+        fixed = ydl.params.get('noresizebuffer', False)
+
+        def open_media(request):
+            response = urlopen(request)
+            # Keep yt-dlp's adapter in charge of errors and cleanup, including
+            # range retries. Other HTTP backends keep the fixed 1 KiB buffer.
+            body = getattr(response, 'fp', None)
+            adaptive = type(body) is HTTPResponse
+            if adaptive:
+                # The response owns the callback. Avoid keeping its socket alive.
+                body.read = partial(_read_block, proxy(body))
+            ydl.params['noresizebuffer'] = not adaptive
+            return response
+
+        ydl.urlopen = open_media
+        try:
+            return self._dl(name, info)
+        finally:
+            ydl.urlopen = urlopen
+            ydl.params['noresizebuffer'] = fixed
+
     def _progress(self, event):
         if self.worker is not None:
             if event['status'] == 'finished' and event.get('filename') == self.source:
@@ -70,9 +101,7 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
                 self.done.set()
             return
         info = event.get('info_dict') or {}
-        if (event['status'] != 'downloading' or info.get('extractor') != 'youtube'
-                or info.get('ext') != 'webm' or info.get('acodec') != 'opus'
-                or info.get('vcodec') != 'none' or info.get('is_live')
+        if (event['status'] != 'downloading' or not _is_opus_track(info)
                 or info.get('protocol') not in ('http', 'https', 'http_dash_segments')):
             return
         # Open the growing file before yt-dlp renames it. Do not feed FFmpeg
@@ -243,6 +272,19 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
             self._downloader.to_stdout('__MUSICBOT_EVENT__/split')
         self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:mp3_encode:{self.encode_ms}')
         return [self.source], info
+
+
+def _is_opus_track(info):
+    return (info.get('extractor') == 'youtube' and info.get('ext') == 'webm'
+            and info.get('acodec') == 'opus' and info.get('vcodec') == 'none' and not info.get('is_live'))
+
+
+def _read_block(body, amt=None):
+    # Keep the first block intact. HttpFD sizes the next request from the
+    # bytes returned. read1 can report a slow link without filling a block.
+    if amt is None or amt <= 1024:
+        return HTTPResponse.read(body, amt)
+    return body.read1(min(amt, 16 * 1024))
 
 
 def _cover_files(info):
