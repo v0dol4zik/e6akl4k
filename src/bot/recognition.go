@@ -272,11 +272,15 @@ func (a *app) downloadVoiceFile(ctx context.Context, fileID, path string) error 
 	return a.downloadTelegramFile(ctx, fileID, path, maxVoiceBytes)
 }
 
-func (a *app) downloadTelegramFile(ctx context.Context, fileID, path string, limit int64) error {
+func (a *app) telegramFile(ctx context.Context, fileID string) (tgbotapi.File, error) {
 	// A client copy gives getFile this job's context without changing the shared bot client.
 	bot := *a.bot
 	bot.Client = voiceMetadataClient{ctx: ctx, base: bot.Client}
-	file, err := bot.GetFile(tgbotapi.FileConfig{FileID: fileID})
+	return bot.GetFile(tgbotapi.FileConfig{FileID: fileID})
+}
+
+func (a *app) downloadTelegramFile(ctx context.Context, fileID, path string, limit int64) error {
+	file, err := a.telegramFile(ctx, fileID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

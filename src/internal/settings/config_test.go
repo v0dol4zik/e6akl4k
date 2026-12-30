@@ -318,3 +318,20 @@ func TestShortPlaylistStreamOptIn(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateAndLocalCachesOptIn(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "test")
+	for _, name := range []string{"LOCAL_ZIP_CACHE", "HISTORY_SEARCH"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("LOCAL_ZIP_CACHE", "")
+			t.Setenv("HISTORY_SEARCH", "")
+			for _, value := range []string{"", "true", "false", "invalid"} {
+				t.Setenv(name, value)
+				cfg, err := Load()
+				if (err != nil) != (value == "invalid") || cfg.HistorySearch != (name == "HISTORY_SEARCH" && value == "true") || cfg.LocalZIPCache != (name == "LOCAL_ZIP_CACHE" && value == "true") {
+					t.Fatalf("%s=%q: history=%t zip=%t err=%v", name, value, cfg.HistorySearch, cfg.LocalZIPCache, err)
+				}
+			}
+		})
+	}
+}

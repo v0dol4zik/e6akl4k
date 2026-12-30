@@ -95,13 +95,28 @@ func (a *app) prepareBatchSource(ctx context.Context, item pendingURL, format, q
 	if result, oversized := a.downloader.oversizedPreview(item, format, quality); oversized {
 		return preparedTrack{results: []downloadResult{result}}
 	}
-	results, err := a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
+	results, err := a.prepareCollectionSource(ctx, item, format, quality, admission, queued)
+	return preparedTrack{results: results, err: err}
+}
+
+// Local copies and remote transfers both use one admission per collection.
+// A cache miss must not compete with another member for a second initial slot.
+func (a *app) prepareCollectionSource(ctx context.Context, item pendingURL, format, quality string, admission *trackAdmission, queued func(int)) ([]downloadResult, error) {
+	return a.prepareSource(ctx, item, format, quality, func(ctx context.Context) ([]downloadResult, error) {
 		slot, err := admission.acquire(ctx, a, queued, item.URL, format, quality)
 		if err != nil {
 			return nil, err
 		}
 		defer slot()
+		if a.useLocalZIP(item) {
+			local, ok, err := a.localZIPMember(ctx, item, format, quality)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				return []downloadResult{local}, nil
+			}
+		}
 		return a.downloader.downloadRangeWithPreview(withDiskBudget(ctx, a.disk), item.URL, format, quality, 0, 0, item.Preview, nil)
 	})
-	return preparedTrack{results: results, err: err}
 }

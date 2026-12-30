@@ -953,7 +953,7 @@ func (a *app) downloadBatch(ctx context.Context, chatID int64, pending pendingUR
 			preview = pending.BatchPreviews[i]
 		}
 		reporter.stage(locale.Text("batch_progress", lang, "current", strconv.Itoa(i+1), "total", strconv.Itoa(total), "title", html.EscapeString(shortenRunes(firstNonEmpty(preview.Title, rawURL), 80))))
-		item := pendingURL{URL: rawURL, ChatID: pending.ChatID, UserID: pending.UserID, Preview: preview}
+		item := pendingURL{URL: rawURL, ChatID: pending.ChatID, UserID: pending.UserID, Preview: preview, Delivery: pending.Delivery}
 		if pending.Delivery != "zip" {
 			if delivered, handled, err := a.sendBatchCached(ctx, chatID, i+1, item, format, quality, lang); handled {
 				if err != nil {

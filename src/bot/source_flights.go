@@ -33,6 +33,10 @@ func (a *app) prepareSource(ctx context.Context, item pendingURL, format, qualit
 	}
 	g := &a.sourceFlights
 	key := downloadIdentity(item.URL, format, quality)
+	// A ZIP-only copy must never feed a normal request retrying an invalid file_id.
+	if a.useLocalZIP(item) {
+		key = "local-zip:" + key
+	}
 	g.mu.Lock()
 	if g.calls == nil {
 		g.calls = make(map[string]*sourceFlight)

@@ -33,6 +33,7 @@ type Config struct {
 	BatchStreamResults   bool
 	ShortPlaylistStream  bool
 	HistorySearch        bool
+	LocalZIPCache        bool
 	YouTubeSingleExtract bool
 	YouTubeMP3Stream     bool
 	YouTubeMP3Split      bool
@@ -89,6 +90,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.BatchStreamResults, err = strictEnvBool("BATCH_STREAM_RESULTS", false); err != nil {
+		return Config{}, err
+	}
+	if cfg.LocalZIPCache, err = strictEnvBool("LOCAL_ZIP_CACHE", false); err != nil {
 		return Config{}, err
 	}
 	if cfg.HistorySearch, err = strictEnvBool("HISTORY_SEARCH", false); err != nil {

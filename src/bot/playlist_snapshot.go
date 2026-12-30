@@ -95,6 +95,7 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 			results[i] = result
 			continue
 		}
+		item.Delivery = pending.Delivery
 		items = append(items, item)
 		positions = append(positions, i)
 	}
