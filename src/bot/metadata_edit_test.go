@@ -78,6 +78,18 @@ func TestEditRewritesUploadedTags(t *testing.T) {
 					}
 					fmt.Fprintf(w, `{"ok":true,"result":{"file_path":%q,"file_size":%d}}`, input, len(original))
 				case "sendAudio", "sendDocument":
+					if active, _, _ := a.downloads.Snapshot(); active != 0 {
+						t.Error("edit still holds a download slot while uploading")
+					}
+					if active, _, capacity := a.editUploads.Snapshot(); active != 1 || capacity != a.cfg.DownloadWorkers {
+						t.Errorf("upload capacity %d, active %d", capacity, active)
+					}
+					a.disk.mu.Lock()
+					leased := a.disk.active
+					a.disk.mu.Unlock()
+					if leased != 1 {
+						t.Error("upload lost its disk lease")
+					}
 					field := "audio"
 					if tc.ext == "flac" || tc.ext == "ogg" {
 						field = "document"
@@ -125,6 +137,9 @@ func TestEditRewritesUploadedTags(t *testing.T) {
 				wantArtist, wantAlbum = "Singer", "Album"
 			} else {
 				a.handleMessage(editCommand("/edit Новый трек", source))
+			}
+			if active, waiting, _ := a.editUploads.Snapshot(); active != 0 || waiting != 0 {
+				t.Fatal("upload slot leaked")
 			}
 			if name != wantArtist+" - Новый трек."+tc.ext {
 				t.Fatalf("missing or incorrect returned file: %q", name)

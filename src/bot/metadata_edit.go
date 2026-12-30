@@ -222,6 +222,15 @@ func (a *app) sendEditedTrack(ctx context.Context, chatID int64, source editSour
 	if info.Size() > a.fileLimit() {
 		return errTelegramFileTooLarge
 	}
+	// Only hand off after admission: a slow Telegram connection must not
+	// create an unbounded queue of edited files. Keep the disk lease and
+	// per-user guard through the upload. Gate releases are idempotent.
+	_, finishUpload, err := a.editUploads.AcquireContinuation(work, nil)
+	if err != nil {
+		return firstError(context.Cause(work), err)
+	}
+	defer finishUpload()
+	release()
 	title := firstNonEmpty(tags.Title, source.title, strings.TrimSuffix(source.name, filepath.Ext(source.name)), "Track")
 	artist := firstNonEmpty(tags.Artist, source.artist)
 	name := downloadFileName(downloadResult{FilePath: "track." + tags.Format, Title: title, Artist: artist})

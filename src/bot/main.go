@@ -112,6 +112,7 @@ type app struct {
 	cfg           config
 	store         *store
 	downloads     *queue.Gate
+	editUploads   *queue.Gate
 	lookups       *queue.Gate
 	archives      *queue.Gate
 	disk          *diskBudget
@@ -175,6 +176,7 @@ func newAppWithServices(ctx context.Context, bot *tgbotapi.BotAPI, downloader *d
 		cfg:           cfg,
 		store:         state,
 		downloads:     queue.NewGate(cfg.DownloadWorkers, cfg.DownloadQueueSize),
+		editUploads:   queue.NewGate(cfg.DownloadWorkers, 0),
 		lookups:       queue.NewGate(cfg.LookupWorkers, cfg.LookupQueueSize),
 		archives:      queue.NewGate(cfg.ArchiveWorkers, cfg.ArchiveQueueSize),
 		limiter:       queue.NewRateLimiter(cfg.RateLimit, cfg.RateWindow),
