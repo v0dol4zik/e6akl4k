@@ -99,7 +99,7 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 	e.preparedAt = time.Now().Add(-1200 * time.Millisecond)
 	e.preparation.mark("ready", e.preparedAt.Add(350*time.Millisecond))
 	e.preparation.mark("metadata", e.preparedAt.Add(900*time.Millisecond))
-	e.event(mediaEventPrefix + "profile:3:1:250:2:1:100:38")
+	e.event(mediaEventPrefix + "profile:3:1:250:2:1:100:38:2:62")
 	e.preparation.mark("selected", e.preparedAt.Add(920*time.Millisecond))
 	emit := func(event string) { e.event(mediaEventPrefix + event) }
 	emit("transfer")
@@ -133,8 +133,8 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 		return report[0].text
 	}
 	for lang, want := range map[string][]string{
-		"en": {"time to HTTP headers · 250ms · 3 (same URL: 1)", "Deno · 100ms", "PO Token · 38ms", "yt-dlp cache values · 1/2", "headers to first block · 69ms", "yt-dlp startup · 350ms", "source metadata · 550ms", "format selection · 20ms", "file and cover preparation", "search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
-		"ru": {"до заголовков HTTP · 250ms · 3 (повтор URL: 1)", "от заголовков до блока · 69ms", "запуск yt-dlp · 350ms", "получение данных источника · 550ms", "выбор формата · 20ms", "подготовка файлов и обложки", "попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
+		"en": {"time to HTTP headers · 250ms · 3 (same URL: 1)", "Deno · 100ms · calls: 2 · longest: 62ms", "PO Token · 38ms", "yt-dlp cache values · 1/2", "headers to first block · 69ms", "yt-dlp startup · 350ms", "source metadata · 550ms", "format selection · 20ms", "file and cover preparation", "search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
+		"ru": {"Deno · 100ms · вызовов: 2 · максимум: 62ms", "до заголовков HTTP · 250ms · 3 (повтор URL: 1)", "от заголовков до блока · 69ms", "запуск yt-dlp · 350ms", "получение данных источника · 550ms", "выбор формата · 20ms", "подготовка файлов и обложки", "попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
 	} {
 		text := show(lang)
 		for _, token := range want {

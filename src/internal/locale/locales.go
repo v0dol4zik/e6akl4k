@@ -195,6 +195,7 @@ var texts = map[string]map[string]string{
 	"perf_extract_to_metadata":       {"ru": "запуск и получение данных", "en": "startup and metadata"},
 	"perf_extract_selection":         {"ru": "выбор формата", "en": "format selection"},
 	"perf_http_open":                 {"ru": "до заголовков HTTP", "en": "time to HTTP headers"},
+	"perf_deno_calls":                {"ru": "вызовов: {count} · максимум: {longest}", "en": "calls: {count} · longest: {longest}"},
 	"perf_same_url":                  {"ru": "повтор URL", "en": "same URL"},
 	"perf_disk_cache":                {"ru": "значения из кэша yt-dlp", "en": "yt-dlp cache values"},
 	"perf_transfer_headers":          {"ru": "до заголовков HTTP", "en": "time to HTTP headers"},

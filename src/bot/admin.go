@@ -567,6 +567,9 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			}
 		}
 	}
+	if multi && trace.albumDeno != nil {
+		lines = append(lines, "Deno · "+trace.albumDeno.describe(lang))
+	}
 	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
 }
 

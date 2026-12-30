@@ -17,6 +17,7 @@ class MusicBotProfilePP(PostProcessor):
         self.http = self.repeated = self.opens = 0
         self.cache_reads = self.cache_values = 0
         self.deno = self.pot = self.http_time = 0
+        self.deno_calls = self.deno_max = 0
         self.headers = None
         self.media = False
         self._urlopen = downloader.urlopen
@@ -93,14 +94,19 @@ class MusicBotProfilePP(PostProcessor):
             try:
                 return original(*args, **kwargs)
             finally:
-                setattr(self, field, getattr(self, field) + time.monotonic_ns() - start)
+                elapsed = time.monotonic_ns() - start
+                setattr(self, field, getattr(self, field) + elapsed)
+                if field == 'deno':
+                    self.deno_calls += 1
+                    self.deno_max = max(self.deno_max, elapsed)
         setattr(target, method, timed)
 
     def _report(self, write):
         self.collecting = False
         self.urls.clear()
         values = (self.http, self.repeated, self.http_time // 1000000, self.cache_reads,
-                  self.cache_values, self.deno // 1000000, self.pot // 1000000)
+                  self.cache_values, self.deno // 1000000, self.pot // 1000000,
+                  self.deno_calls, self.deno_max // 1000000)
         write('__MUSICBOT_EVENT__/profile:' + ':'.join(map(str, values)))
 
     def run(self, info):

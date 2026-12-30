@@ -52,6 +52,7 @@ func (e *downloadEvents) extractDetails() {
 			if p.requests > 0 {
 				e.elapsed("extract_http_open", p.http, 0)
 			}
+			mediaOperationFromContext(e.ctx).observeAlbumDeno(p.denoStats)
 			if p.deno > 0 {
 				e.elapsed("extract_deno", p.deno, 0)
 			}
