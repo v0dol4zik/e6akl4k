@@ -256,7 +256,7 @@ func youtubeLinkTarget(rawURL string) (id string, playlist bool) {
 // inlineMessageText is the text of an inline message that is not audio yet: a status line over
 // the track it is about.
 func inlineMessageText(status string, candidate inlineCandidate) string {
-	lines := []string{status, "<b>" + html.EscapeString(shortenRunes(firstNonEmpty(candidate.Title, "Unknown"), maxTitleLength)) + "</b>"}
+	lines := []string{status, "<b>" + html.EscapeString(shortenRunes(firstNonEmpty(displayTrackTitle(candidate.Artist, candidate.Title), "Unknown"), maxTitleLength)) + "</b>"}
 	if details := inlineDetails(candidate); details != "" {
 		lines = append(lines, html.EscapeString(details))
 	}

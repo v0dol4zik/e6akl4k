@@ -25,6 +25,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Fixed
 
+- Avoid repeating an exact artist prefix in Telegram track titles, captions and filenames. Keep version suffixes and the original metadata for matching.
 - Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.
 
 ## [v2026.12.14] - 2026-12-14

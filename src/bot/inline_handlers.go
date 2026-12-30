@@ -225,7 +225,7 @@ func (a *app) inlineLinkCandidates(ctx context.Context, rawURL string) ([]inline
 // artist, duration and the source the audio file was originally fetched from.
 func inlineAudioCaption(candidate inlineCandidate) string {
 	var lines []string
-	if title := strings.TrimSpace(candidate.Title); title != "" {
+	if title := strings.TrimSpace(displayTrackTitle(candidate.Artist, candidate.Title)); title != "" {
 		lines = append(lines, "<b>"+html.EscapeString(shortenRunes(title, maxTitleLength))+"</b>")
 	}
 	if artist := strings.TrimSpace(candidate.Artist); artist != "" {
@@ -257,7 +257,7 @@ func inlineResult(resultID string, candidate inlineCandidate, fileID, lang strin
 	return inlineArticle{
 		Type:         "article",
 		ID:           resultID,
-		Title:        shortenRunes(firstNonEmpty(candidate.Title, "Unknown"), maxTitleLength),
+		Title:        shortenRunes(firstNonEmpty(displayTrackTitle(candidate.Artist, candidate.Title), "Unknown"), maxTitleLength),
 		Description:  inlineDetails(candidate),
 		ThumbnailURL: candidate.Thumbnail,
 		InputMessageContent: tgbotapi.InputTextMessageContent{

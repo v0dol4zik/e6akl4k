@@ -70,3 +70,29 @@ func TestUploadFileForResultUsesMetadataName(t *testing.T) {
 		t.Fatalf("upload content=%q, err=%v", data, err)
 	}
 }
+
+func TestDisplayTrackTitle(t *testing.T) {
+	for _, tc := range []struct{ artist, title, want string }{
+		{"Cynthoni", "Cynthoni - Lvstlove", "Lvstlove"},
+		{"Artist", "ARTIST – Track - Live (Remix)", "Track - Live (Remix)"},
+		{"Имя", "ИМЯ — Трек", "Трек"},
+		{"A", "A & B - Song", "A & B - Song"},
+		{"A", "A - ", "A - "}, {"", "A - Song", "A - Song"},
+		{"A", "A-B", "A-B"}, {"A", "Other - A - Song", "Other - A - Song"},
+	} {
+		if got := displayTrackTitle(tc.artist, tc.title); got != tc.want {
+			t.Errorf("%q / %q: %q, want %q", tc.artist, tc.title, got, tc.want)
+		}
+	}
+	result := downloadResult{FilePath: "1.mp3", Artist: "Artist", Title: "Artist - Rock & Roll (Live)"}
+	if got := downloadFileName(result); got != "Artist - Rock & Roll (Live).mp3" {
+		t.Fatal(got)
+	}
+	const want = "<b>Rock &amp; Roll (Live)</b>\nArtist"
+	if got := buildCaption(result, 0, "", "ru", 1, 1); got != want {
+		t.Fatal(got)
+	}
+	if got := inlineAudioCaption(inlineCandidate{Artist: result.Artist, Title: result.Title}); got != want {
+		t.Fatal(got)
+	}
+}

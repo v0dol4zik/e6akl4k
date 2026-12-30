@@ -503,7 +503,7 @@ func buildCaption(result downloadResult, size int64, format, lang string, index,
 	if result.Position > 0 && result.Total > 0 {
 		index, total = result.Position, result.Total
 	}
-	title := shortenRunes(firstNonEmpty(result.Title, strings.TrimSuffix(filepath.Base(result.FilePath), filepath.Ext(result.FilePath))), maxTitleLength)
+	title := shortenRunes(firstNonEmpty(displayTrackTitle(result.Artist, result.Title), strings.TrimSuffix(filepath.Base(result.FilePath), filepath.Ext(result.FilePath))), maxTitleLength)
 	lines := []string{"<b>" + html.EscapeString(title) + "</b>"}
 	if result.Artist != "" {
 		lines = append(lines, html.EscapeString(shortenRunes(result.Artist, maxTitleLength)))

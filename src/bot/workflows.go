@@ -593,7 +593,7 @@ func (a *app) ensureCachedAudio(ctx context.Context, pending pendingURL, format,
 		if telegramAudioFormat(format) {
 			progress := newUploadBatchProgress(ctx, reporter, info.Size())
 			audio := tgbotapi.NewAudio(a.cfg.CacheChatID, uploadFileForResult(result, progress))
-			audio.Title, audio.Performer = result.Title, result.Artist
+			audio.Title, audio.Performer = displayTrackTitle(result.Artist, result.Title), result.Artist
 			uploadStarted := time.Now()
 			sent, sendErr := telegram.SendContext(progress.ctx, a.bot, audio)
 			progress.cancel()
@@ -660,7 +660,7 @@ func (a *app) sendCachedAudio(ctx context.Context, chatID int64, entry cachedAud
 		return confirmedDocument(message), err
 	}
 	audio := tgbotapi.NewAudio(chatID, tgbotapi.FileID(entry.FileID))
-	audio.Title, audio.Performer = entry.Title, entry.Artist
+	audio.Title, audio.Performer = displayTrackTitle(entry.Artist, entry.Title), entry.Artist
 	audio.Caption = buildCaption(result, entry.Size, entry.Format, lang, 1, 1)
 	audio.ParseMode = "HTML"
 	message, err := telegram.SendContext(ctx, a.bot, audio)

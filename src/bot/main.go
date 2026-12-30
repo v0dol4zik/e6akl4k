@@ -1571,7 +1571,7 @@ groups:
 			input := tgbotapi.NewInputMediaAudio(uploadFileForResult(item.result, progress))
 			input.Caption = buildCaption(item.result, item.size, format, lang, item.index+1, len(results))
 			input.ParseMode = "HTML"
-			input.Title = firstNonEmpty(item.result.Title, strings.TrimSuffix(filepath.Base(item.result.FilePath), filepath.Ext(item.result.FilePath)))
+			input.Title = firstNonEmpty(displayTrackTitle(item.result.Artist, item.result.Title), strings.TrimSuffix(filepath.Base(item.result.FilePath), filepath.Ext(item.result.FilePath)))
 			input.Performer = item.result.Artist
 			input.Duration = inlineDurationSeconds(item.result.Duration)
 			media = append(media, input)
@@ -1582,7 +1582,7 @@ groups:
 		if len(batch) == 1 {
 			audio := tgbotapi.NewAudio(chatID, uploadFileForResult(batch[0].result, progress))
 			audio.Caption, audio.ParseMode = buildCaption(batch[0].result, batch[0].size, format, lang, batch[0].index+1, len(results)), "HTML"
-			audio.Title, audio.Performer = batch[0].result.Title, batch[0].result.Artist
+			audio.Title, audio.Performer = displayTrackTitle(batch[0].result.Artist, batch[0].result.Title), batch[0].result.Artist
 			message, err := telegram.SendContext(progress.ctx, a.bot, audio)
 			sendErr = err
 			delivered = []tgbotapi.Message{message}
@@ -1619,7 +1619,7 @@ groups:
 			for _, item := range batch {
 				fallbackProgress := newUploadBatchProgress(ctx, reporter, item.size)
 				audio := tgbotapi.NewAudio(chatID, uploadFileForResult(item.result, fallbackProgress))
-				audio.Title, audio.Performer = item.result.Title, item.result.Artist
+				audio.Title, audio.Performer = displayTrackTitle(item.result.Artist, item.result.Title), item.result.Artist
 				audio.Caption, audio.ParseMode = buildCaption(item.result, item.size, format, lang, item.index+1, len(results)), "HTML"
 				fallbackStarted := time.Now()
 				message, err := telegram.SendContext(fallbackProgress.ctx, a.bot, audio)
