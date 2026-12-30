@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -105,7 +106,7 @@ func (a *app) prepareTracklistPosition(ctx context.Context, tracks []exportTrack
 	return preparedTrack{results: []downloadResult{result}, err: err}
 }
 
-// Ordinary source failures name the list entry; disk stops stay typed.
+// Ordinary source failures name the list entry. Queue and disk errors stay typed.
 func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, format, quality, lang string, cache bool, admission *trackAdmission) (downloadResult, error) {
 	line := track.line()
 	failed := downloadResult{Title: track.Title, Artist: track.Artist, DurationSeconds: track.Seconds}
@@ -117,6 +118,9 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	searchCtx, cancel := context.WithTimeout(ctx, tracklistSearchTimeout)
 	candidates, err := a.runRankedLookup(searchCtx, query, track.Seconds)
 	cancel()
+	if errors.Is(err, queue.ErrFull) {
+		return downloadResult{}, err
+	}
 	if err == nil && len(candidates) == 0 {
 		err = errNothingFound
 	}
@@ -149,7 +153,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	})
 	if err != nil || len(results) == 0 {
 		a.downloader.clearSessions(results)
-		if errors.Is(err, errDiskFull) {
+		if errors.Is(err, queue.ErrFull) || errors.Is(err, errDiskFull) {
 			return downloadResult{}, err
 		}
 		if err == nil {

@@ -48,7 +48,13 @@ func (a *app) windowedTracks(ctx context.Context, count, width, window int, prep
 					if ctx.Err() != nil {
 						return
 					}
-					ready[i] <- prepare(ctx, i)
+					track := prepare(ctx, i)
+					ready[i] <- track
+					// Queue rejection ends the request. Don't take another job
+					// while the consumer is still handling earlier positions.
+					if errors.Is(track.err, queue.ErrFull) {
+						return
+					}
 				}
 			}
 		})
@@ -101,7 +107,12 @@ type trackAdmission struct {
 
 func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), rawURL, format, quality string) (func(), error) {
 	started := time.Now()
-	b.once.Do(func() { _, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued) })
+	b.once.Do(func() {
+		_, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued)
+		if errors.Is(b.err, queue.ErrFull) && a.store != nil {
+			a.store.increment(a.ctx, "queue_rejected")
+		}
+	})
 	b.mu.Lock()
 	slot, err := b.initial, b.err
 	b.initial = nil

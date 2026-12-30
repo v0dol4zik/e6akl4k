@@ -843,6 +843,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			if errors.Is(batchErr, queue.ErrFull) {
 				if report.Delivered == 0 {
 					a.restoreURL(urlKey, pending)
+					stopProgress()
 					showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
 				} else {
 					a.sendText(chatID, locale.Text("queue_full", lang), "", nil)

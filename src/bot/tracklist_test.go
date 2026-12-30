@@ -4,6 +4,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"testing"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 )
 
 func TestPastedTracklist(t *testing.T) {
@@ -102,6 +105,88 @@ printf '{"id":"%s","title":"Video %s","uploader":"Chan","duration":200,"filepath
 		t.Fatal(err)
 	}
 	return bin, queries
+}
+
+func TestTracklistStopsOnDownloadQueueRejection(t *testing.T) {
+	tracks := make([]exportTrack, 35)
+	for i := range tracks {
+		tracks[i] = exportTrack{Artist: "Andy", Title: fmt.Sprintf("T%06d", i)}
+	}
+	pending := pendingURL{Delivery: "individual", Preview: mediaPreview{IsPlaylist: true, TrackCount: len(tracks), Tracks: tracks, Extractor: tracklistExtractor}}
+	for _, tc := range []struct{ workers, cached int }{
+		{1, 0}, {2, 0}, {1, firstPlaylistGroup},
+	} {
+		t.Run(fmt.Sprintf("workers=%d/cached=%d", tc.workers, tc.cached), func(t *testing.T) {
+			h := newBatchHarness(t)
+			bin, queries := fakeSearchYTDLP(t)
+			h.app.downloader.bin = bin
+			for _, track := range tracks[:tc.cached] {
+				cacheTrack(t, h.state, track.Artist+track.Title, track.Title)
+			}
+			h.app.cfg.DownloadWorkers = tc.workers
+			h.app.downloads = queue.NewGate(tc.workers, 0)
+			for range tc.workers {
+				_, release, err := h.app.downloads.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+
+			report, err := h.app.downloadAndSendPlaylistBatches(t.Context(), 10, pending, "mp3", "320", "en", nil, nil)
+			if !errors.Is(err, queue.ErrFull) || report.Delivered != tc.cached || report.Failed != 0 {
+				t.Errorf("report=%+v err=%v", report, err)
+			}
+			if calls := h.snapshot(); h.count("sendMessage", calls) != 0 || h.count("sendAudio", calls) != tc.cached {
+				t.Errorf("unexpected Telegram calls: %+v", calls)
+			}
+			if got := h.counter(t, "queue_rejected"); got != 1 {
+				t.Errorf("queue_rejected=%d, want 1", got)
+			}
+			logged, err := os.ReadFile(queries)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Other workers may already be searching when the first download is rejected.
+			if got := bytes.Count(logged, []byte("\n")); got <= tc.cached || got > tc.cached+tc.workers {
+				t.Errorf("unexpected searches: %q", logged)
+			}
+		})
+	}
+}
+
+func TestTracklistLookupRejectionAllowsRetry(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.downloader.bin, _ = fakeSearchYTDLP(t)
+	tracks := []exportTrack{{Title: "First"}, {Title: "Second"}}
+	key, err := h.app.storeURL(pendingURL{ChatID: 10, UserID: 10, Delivery: "zip", Preview: mediaPreview{IsPlaylist: true, TrackCount: len(tracks), Tracks: tracks, Extractor: tracklistExtractor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.lookups = queue.NewGate(1, 0)
+	_, release, err := h.app.lookups.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := "dl:mp3:320:" + key
+	h.app.handleCallback(batchCallback(data))
+	release()
+	calls := h.snapshot()
+	if got := h.counter(t, "queue_rejected"); got != 1 {
+		t.Errorf("queue_rejected=%d, want 1", got)
+	}
+	if len(calls) == 0 || h.count("sendMessage", calls) != 0 || h.count("sendDocument", calls) != 0 {
+		t.Fatalf("unexpected Telegram calls: %+v", calls)
+	}
+	last := calls[len(calls)-1]
+	if last.text != locale.Text("queue_full", "en") || !strings.Contains(last.markup, data) {
+		t.Fatalf("missing retry keyboard: %+v", last)
+	}
+
+	h.app.handleCallback(batchCallback(data))
+	if calls := h.snapshot(); h.count("sendDocument", calls) != 1 {
+		t.Fatalf("retry failed: %+v", calls)
+	}
 }
 
 func TestSearchedTracklistDownloadsEveryFoundTrack(t *testing.T) {
