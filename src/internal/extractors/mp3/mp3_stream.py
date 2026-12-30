@@ -1,4 +1,4 @@
-"""Overlap a single WebM/Opus transfer with the usual MP3 BEST encode."""
+"""Overlap a single WebM/Opus transfer with MP3 encoding."""
 
 import hashlib
 import math
@@ -16,9 +16,9 @@ from yt_dlp.utils import PostProcessingError, prepend_extension, replace_extensi
 
 
 class MusicBotMP3StreamPP(FFmpegPostProcessor):
-    """Single YouTube MP3 BEST. Use stock processors for every unsupported case."""
+    """Single YouTube MP3. Fall back to the completed source on failure."""
 
-    def __init__(self, downloader, split=None):
+    def __init__(self, downloader, split=None, bitrate=None):
         super().__init__(downloader)
         self.split = split == '1'
         self.worker = None
@@ -28,6 +28,10 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         self.overlap = 0
         self.pp_start = {}
         downloader.add_postprocessor_hook(self._postprocess)
+        self.fixed = None
+        if bitrate is not None:
+            from .mp3_bitrate import MusicBotMP3BitratePP
+            self.fixed = MusicBotMP3BitratePP(downloader, bitrate)
         downloader.add_progress_hook(self._progress)
         downloader.add_close_hook(self._discard)
         downloader.params['final_ext'] = 'mp3'
@@ -42,6 +46,7 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
     _stages = {
         'ThumbnailsConvertor': 'cover_convert',
         'ExtractAudio': 'audio_extract',
+        'MusicBotMP3Bitrate': 'audio_extract',
         'Metadata': 'audio_tags',
         'EmbedThumbnail': 'cover_embed',
     }
@@ -96,7 +101,8 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
                 ff = [self.executable or 'ffmpeg', '-nostdin', '-y', '-v', 'error', '-xerror',
                       '-protocol_whitelist', 'pipe', '-f']
                 source = [*ff, 'matroska', '-i', 'pipe:0', '-map', '0:a:0', '-vn']
-                mp3 = ['-c:a', 'libmp3lame', '-q:a', '0', '-abort_on', 'empty_output',
+                quality = ['-b:a', f'{self.fixed.bitrate}k'] if self.fixed else ['-q:a', '0']
+                mp3 = ['-c:a', 'libmp3lame', *quality, '-abort_on', 'empty_output',
                        '-f', 'mp3', 'file:' + self.temp]
                 # glibc selects the private v3 library only on compatible CPUs.
                 # No effect on probing, other formats or the file-based retry.
@@ -155,8 +161,14 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         remove, info = self._finish_encode(info)
         self._timing('mp3_finish', started)
         if not remove:
-            info = self._downloader.run_pp(FFmpegExtractAudioPP(
-                self._downloader, preferredcodec='mp3', preferredquality='0'), info)
+            encoder = self.fixed or FFmpegExtractAudioPP(
+                self._downloader, preferredcodec='mp3', preferredquality='0')
+            info = self._downloader.run_pp(encoder, info)
+        elif self.fixed and not self.get_param('keepvideo'):
+            # Match file-based conversion's disk peak. The verified MP3 and
+            # its tagged copy can now share the space reserved for two files.
+            self._delete_downloaded_files(*remove, info=info)
+            remove = []
         info = self.cover.finish(info)
         metadata = FFmpegMetadataPP(self._downloader)
         started = time.monotonic()
@@ -213,6 +225,8 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
             if final.digest() != self.digest:
                 return [], info
             probe = self.get_metadata_object(self.temp, ['-select_streams', 'a:0'])
+            if self.fixed:
+                self.fixed.verify_output(probe['format']['format_name'], probe['streams'][0])
             duration = float(probe['format']['duration'])
             if (probe['streams'][0]['codec_name'] != 'mp3' or not math.isfinite(duration) or duration <= 0
                     or (info.get('duration') and abs(duration - float(info['duration'])) > 2)):
