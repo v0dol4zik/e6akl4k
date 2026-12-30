@@ -40,6 +40,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Fixed
 
+- Preserve an explicit YouTube sign-in challenge if the alternate client subsequently receives a media 403 for the same track. Keep the existing retry limit, session and PO provider requirements.
 - Reuse confirmed ZIPs for generated YouTube Music albums marked unlisted when the requested and extracted album IDs match. Keep restrictions on individual tracks and ordinary unlisted playlists.
 - Avoid repeating an exact artist prefix in Telegram track titles, captions and filenames. Keep version suffixes and the original metadata for matching.
 - Direct VK clips and videos that require sign-in now retry with the configured VK session. The retry checks download and repost permissions before exposing audio, including cached inline results. Public videos still work without cookies.
