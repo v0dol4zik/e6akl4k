@@ -20,6 +20,7 @@ func youtubePlaylistSnapshot(rawURL string, info *mediaInfo) []playlistTrack {
 	if host != "youtu.be" && host != "youtube.com" && !strings.HasSuffix(host, ".youtube.com") {
 		return nil
 	}
+	allowZIP := reusableZIPPlaylist(rawURL, info)
 	tracks := make([]playlistTrack, min(len(info.Entries), maxExportTracks))
 	for i, entry := range info.Entries[:len(tracks)] {
 		if entry == nil {
@@ -29,7 +30,7 @@ func youtubePlaylistSnapshot(rawURL string, info *mediaInfo) []playlistTrack {
 		tracks[i] = playlistTrack{Title: title, Artist: artist, Seconds: int(entry.Duration)}
 		if singleYouTubeID("https://youtu.be/"+entry.ID) == entry.ID && entry.ID != "" {
 			tracks[i].ID = entry.ID
-			tracks[i].zipReusable = (info.Availability == "" || info.Availability == "public") &&
+			tracks[i].zipReusable = allowZIP &&
 				tracks[i].Seconds > 0 && !entry.IsLive &&
 				(entry.LiveStatus == "" || entry.LiveStatus == "not_live" || entry.LiveStatus == "was_live") &&
 				(entry.Availability == "" || entry.Availability == "public")

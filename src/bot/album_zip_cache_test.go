@@ -122,8 +122,63 @@ func TestAlbumZIPCacheIdentity(t *testing.T) {
 	}
 }
 
+// Flat YouTube Music listings may mark just the album as unlisted. Keep
+// synthetic IDs here: no provider, account or real media is needed.
+const testMusicAlbumID = "OLAK5uy_0123456789abcdefghijABCDEFGHIJxyz"
+
+func musicAlbumListing() *mediaInfo {
+	info := &mediaInfo{Type: "playlist", Extractor: "youtube:tab", ID: testMusicAlbumID, Availability: "unlisted"}
+	for i := range 14 {
+		info.Entries = append(info.Entries, &mediaInfo{ID: fmt.Sprintf("music%06d", i), IEKey: "Youtube", Title: "Song", Channel: "Channel", Duration: 180})
+	}
+	return info
+}
+
+func TestAlbumZIPMusicGuards(t *testing.T) {
+	a := newApp(t.Context(), nil, nil)
+	a.cfg.AlbumZIPCache = true
+	for _, tc := range []string{"ordinary unlisted", "mismatched id", "malformed id", "duplicate list", "wrong extractor", "wrong type", "private", "subscriber only", "unlisted track", "private track", "live track", "unknown duration"} {
+		t.Run(tc, func(t *testing.T) {
+			info := musicAlbumListing()
+			list := info.ID
+			switch tc {
+			case "ordinary unlisted":
+				info.ID, list = "PLprivateLink", "PLprivateLink"
+			case "mismatched id":
+				list = testMusicAlbumID[:len(testMusicAlbumID)-1] + "b"
+			case "malformed id":
+				info.ID, list = "OLAK5uy_short", "OLAK5uy_short"
+			case "duplicate list":
+				list += "&list=" + info.ID
+			case "wrong extractor":
+				info.Extractor = "other"
+			case "wrong type":
+				info.Type = "multi_video"
+			case "private":
+				info.Availability = "private"
+			case "subscriber only":
+				info.Availability = "subscriber_only"
+			case "unlisted track":
+				info.Entries[2].Availability = "unlisted"
+			case "private track":
+				info.Entries[2].Availability = "private"
+			case "live track":
+				info.Entries[2].IsLive = true
+			case "unknown duration":
+				info.Entries[2].Duration = 0
+			}
+			u := "https://music.youtube.com/playlist?list=" + list
+			p := pendingURL{URL: u, UserID: 10, ChatID: 10, Delivery: "zip", RangeStart: 1, RangeEnd: 14,
+				Preview: mediaPreview{IsPlaylist: true, SourceID: info.ID, TrackCount: 14, PlaylistSnapshot: youtubePlaylistSnapshot(u, info)}}
+			if _, ok := a.albumKey(t.Context(), p, "mp3", "best"); ok {
+				t.Fatal("unexpected reuse of restricted or mismatched album")
+			}
+		})
+	}
+}
+
 func TestAlbumZIPCacheDelivery(t *testing.T) {
-	for _, tc := range []string{"hit", "stale", "ambiguous", "server failure", "expired", "clear", "unconfirmed upload", "partial", "oversize", "multipart", "mismatch"} {
+	for _, tc := range []string{"hit", "music album", "stale", "ambiguous", "server failure", "expired", "clear", "unconfirmed upload", "partial", "oversize", "multipart", "mismatch"} {
 		t.Run(tc, func(t *testing.T) {
 			a, stub, calls := localZIPFixture(t)
 			a.cfg.AlbumZIPCache = true
@@ -181,7 +236,25 @@ func TestAlbumZIPCacheDelivery(t *testing.T) {
 				fmt.Fprint(w, `{"ok":true,"result":{"message_id":4,"document":{"file_id":"valid"}}}`)
 			})}
 			m := voiceMessage()
+			p := reusableAlbum()
+			var probe *downloader
+			if tc == "music album" {
+				p.URL = "https://music.youtube.com/playlist?list=" + testMusicAlbumID + "&drli=1"
+				p.RangeStart, p.RangeEnd = 1, 14
+				data, err := json.Marshal(musicAlbumListing())
+				if err != nil {
+					t.Fatal(err)
+				}
+				probe, _ = searchFixture(t, "cat <<'EOF'\n"+string(data)+"\nEOF\nexit 0")
+			}
 			choice := func(p pendingURL) {
+				if probe != nil {
+					preview, err := probe.preview(t.Context(), p.URL)
+					if err != nil {
+						t.Fatal(err)
+					}
+					p.Preview = preview
+				}
 				key, err := a.storeURL(p)
 				if err != nil {
 					t.Fatal(err)
@@ -191,7 +264,6 @@ func TestAlbumZIPCacheDelivery(t *testing.T) {
 					a.store.recordMediaStage(t.Context(), <-metrics.samples)
 				}
 			}
-			p := reusableAlbum()
 			if tc == "partial" {
 				p.Preview.PlaylistSnapshot[2].ID = ""
 			}
@@ -249,8 +321,8 @@ func TestAlbumZIPCacheDelivery(t *testing.T) {
 			choice(p)
 			after, _ := os.ReadFile(calls)
 			switch tc {
-			case "hit":
-				if uploads != 1 || resends != 1 || string(after) != string(before) || stub.fileCalls != 0 || !receipt.complete() || receipt.sent(1) || receipt.sent(16) {
+			case "hit", "music album":
+				if uploads != 1 || resends != 1 || string(after) != string(before) || stub.fileCalls != 0 || !receipt.complete() || receipt.sent(p.RangeStart-1) || receipt.sent(p.RangeEnd+1) {
 					t.Fatalf("uploads=%d replays=%d receipt=%v", uploads, resends, receipt.Confirmed)
 				}
 				stats, err := a.store.counters(t.Context())
