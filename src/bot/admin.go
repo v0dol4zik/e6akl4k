@@ -443,12 +443,12 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	a.mu.Lock()
 	trace, _ := a.lastTrace.get(message.From.ID)
 	a.mu.Unlock()
-	if trace == "" {
+	if trace.id == "" {
 		a.sendText(message.Chat.ID, locale.Text("perf_none", lang), "", nil)
 		return
 	}
-	rows, err := a.store.db.QueryContext(a.ctx, `SELECT stage,elapsed_ms,ok,entry_point,format,quality,coalesce(cache_hit,0),track_count,mode
- FROM media_stage_samples WHERE trace_id=? AND trace_id<>'' ORDER BY id DESC`, trace)
+	rows, err := a.store.db.QueryContext(a.ctx, `SELECT stage,elapsed_ms,ok,entry_point,format,quality,coalesce(cache_hit,0),track_count,mode,size_bytes
+ FROM media_stage_samples WHERE trace_id=? AND trace_id<>'' ORDER BY id DESC`, trace.id)
 	if err != nil {
 		a.adminStoreError(message, err)
 		return
@@ -456,13 +456,15 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	defer rows.Close()
 	var header string
 	var cached, searchCached, failed, previous, multi bool
+	var sourceBytes, outputBytes int64
+	var transfers int
 	elapsed := map[string]time.Duration{}
 	for rows.Next() {
 		var stage, entry, format, quality, mode string
-		var ms int64
+		var ms, size int64
 		var tracks int
 		var ok, hit bool
-		if err = rows.Scan(&stage, &ms, &ok, &entry, &format, &quality, &hit, &tracks, &mode); err != nil {
+		if err = rows.Scan(&stage, &ms, &ok, &entry, &format, &quality, &hit, &tracks, &mode, &size); err != nil {
 			break
 		}
 		if stage == "request_processing" {
@@ -477,8 +479,18 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		if header == "" || previous && stage != "search_results" {
 			continue
 		}
-		if stage == "search_lookup" && mode == "search_cache" {
-			searchCached = true
+		switch stage {
+		case "search_lookup":
+			searchCached = mode == "search_cache" && trace.searchAttempts == 0
+		case "source_transfer":
+			transfers++
+			if ok && sourceBytes == 0 {
+				sourceBytes = size
+			}
+		case "telegram_upload":
+			if ok && outputBytes == 0 {
+				outputBytes = size
+			}
 		}
 		elapsed[stage] += time.Duration(ms) * time.Millisecond
 		cached = cached || hit && ok
@@ -502,6 +514,9 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	if cached && !multi {
 		lines = append(lines, locale.Text("perf_cached", lang))
 	}
+	if !multi && trace.stream != nil && transfers == 1 {
+		lines = append(lines, trace.stream.describe(lang, sourceBytes, outputBytes, elapsed)...)
+	}
 	// Parallel tracks overlap. Their summed CPU and network durations would
 	// overstate wall time, so report only milestones for collections.
 	stages := []string{"search_results", "choice_wait", "selection_to_delivery", "request_first_delivery", "first_delivery_processing", "request_total", "request_processing"}
@@ -510,11 +525,69 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	}
 	for _, stage := range stages {
 		if d, ok := elapsed[stage]; ok {
+			label := stage
 			if stage == "search_lookup" && searchCached {
-				stage = "search_cached"
+				label = "search_cached"
 			}
-			lines = append(lines, locale.Text("perf_"+stage, lang)+" · "+shortDuration(d))
+			lines = append(lines, locale.Text("perf_"+label, lang)+" · "+shortDuration(d))
+			switch stage {
+			case "search_lookup":
+				lines = append(lines, locale.Text("perf_search_attempts", lang)+" · "+strconv.FormatInt(trace.searchAttempts, 10))
+			case "source_transfer", "source_postprocess":
+				if transfers == 1 {
+					lines = append(lines, perfSubstages(lang, stage, elapsed)...)
+				}
+			}
 		}
 	}
 	a.sendText(message.Chat.ID, strings.Join(lines, "\n"), "HTML", nil)
+}
+
+func (s streamProperties) describe(lang string, input, output int64, elapsed map[string]time.Duration) []string {
+	var parts []string
+	if s.seconds > 0 {
+		parts = append(parts, secondsToHMS(s.seconds))
+	}
+	if s.codec != "" {
+		parts = append(parts, s.codec)
+	}
+	if input > 0 {
+		parts = append(parts, humanSize(input, lang))
+	}
+	var lines []string
+	if len(parts) != 0 {
+		lines = append(lines, locale.Text("perf_input", lang)+" · "+strings.Join(parts, " · "))
+	}
+	if output > 0 {
+		lines = append(lines, locale.Text("perf_output", lang)+" · "+humanSize(output, lang))
+	}
+	if d := elapsed["mp3_encode"]; d > 0 && s.seconds > 0 {
+		lines = append(lines, fmt.Sprintf("%s · %.1f×", locale.Text("perf_mp3_encode", lang), float64(s.seconds)/d.Seconds()))
+	}
+	return lines
+}
+
+func perfSubstages(lang, stage string, elapsed map[string]time.Duration) []string {
+	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_remaining"}
+	if stage == "source_postprocess" {
+		names = []string{"mp3_finish", "audio_extract", "audio_tags", "cover_embed"}
+	}
+	var lines []string
+	for _, name := range names {
+		d, ok := elapsed[name]
+		if !ok || (d == 0 && (name == "cover_convert" || name == "audio_extract" || name == "mp3_finish")) {
+			continue
+		}
+		// ExtractAudio only checks the format if the stream processor already
+		// produced a verified MP3. Do not imply the file was encoded twice.
+		if _, streamed := elapsed["mp3_encode"]; name == "audio_extract" && streamed {
+			name = "audio_check"
+		}
+		prefix := "  · "
+		if name == "cover_convert" || name == "transfer_availability" {
+			prefix = "    ↳ "
+		}
+		lines = append(lines, prefix+locale.Text("perf_"+name, lang)+" · "+shortDuration(d))
+	}
+	return lines
 }

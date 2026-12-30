@@ -7,18 +7,28 @@ import (
 )
 
 type mediaOperation struct {
-	id            string
-	mode          string
-	format        string
-	quality       string
-	started       time.Time
-	entry         string
-	tracks        int
-	durationGroup string
-	readyAt       time.Time
-	selectedAt    time.Time
-	choice        time.Duration
-	first         atomic.Bool
+	id             string
+	mode           string
+	format         string
+	quality        string
+	started        time.Time
+	entry          string
+	tracks         int
+	durationGroup  string
+	readyAt        time.Time
+	selectedAt     time.Time
+	choice         time.Duration
+	first          atomic.Bool
+	searchAttempts atomic.Int64
+	stream         atomic.Pointer[streamProperties]
+}
+
+// Keep non-timing details out of SQLite measurements and Prometheus labels.
+// A completed selection owns its stream; only the initial search is shared.
+type lastMediaTrace struct {
+	id             string
+	searchAttempts int64
+	stream         *streamProperties
 }
 
 type mediaOperationKey struct{}
@@ -58,7 +68,9 @@ func (t updateTiming) recordDispatch(op *mediaOperation) {
 // Each choice gets its own delivery state, even if a keyboard contains
 // several candidates or is used a second time.
 func (op *mediaOperation) branch() *mediaOperation {
-	return &mediaOperation{id: op.id, mode: op.mode, entry: op.entry, started: op.started, choice: op.choice, readyAt: op.readyAt, selectedAt: op.selectedAt}
+	next := &mediaOperation{id: op.id, mode: op.mode, entry: op.entry, started: op.started, choice: op.choice, readyAt: op.readyAt, selectedAt: op.selectedAt}
+	next.searchAttempts.Store(op.searchAttempts.Load())
+	return next
 }
 
 func (op *mediaOperation) selected(t updateTiming) *mediaOperation {
@@ -138,7 +150,7 @@ func (a *app) finishMedia(ctx context.Context, userID int64, source string, ok b
 	logMediaElapsed(ctx, "request_processing", source, max(0, elapsed-op.choice), 0, ok)
 	// Only the in-memory pointer for /perf last links the random ID to the requester.
 	a.mu.Lock()
-	a.lastTrace.set(userID, op.id)
+	a.lastTrace.set(userID, lastMediaTrace{id: op.id, searchAttempts: op.searchAttempts.Load(), stream: op.stream.Load()})
 	a.mu.Unlock()
 }
 

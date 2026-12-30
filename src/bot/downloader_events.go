@@ -23,6 +23,7 @@ type downloadEvents struct {
 	preparedAt, transferAt, postAt time.Time
 	size, transferred              int64
 	line                           []byte
+	timing                         transferTiming
 }
 
 // Pipes may split a line at any byte. Each pipe needs its own line buffer;
@@ -104,28 +105,45 @@ func (e *downloadEvents) event(line string) {
 	case strings.HasPrefix(event, "space:"):
 		e.refineDiskEstimate(strings.TrimPrefix(event, "space:"))
 	case event == "transfer":
+		e.timing = transferTiming{}
 		e.stage("source_extract", e.preparedAt, 0, true)
 		e.preparedAt = time.Time{}
 		e.transferAt = time.Now()
+	case strings.HasPrefix(event, "stream:") && !e.transferAt.IsZero():
+		e.timing.readStream(strings.TrimPrefix(event, "stream:"))
 	case strings.HasPrefix(event, "downloading:"):
-		if size, err := strconv.ParseInt(strings.TrimPrefix(event, "downloading:"), 10, 64); err == nil && size > e.transferred {
+		raw, elapsed, _ := strings.Cut(strings.TrimPrefix(event, "downloading:"), ":")
+		if size, err := strconv.ParseInt(raw, 10, 64); err == nil && size > e.transferred {
 			e.transferred = size
+			if !e.transferAt.IsZero() && !e.timing.firstSeen {
+				e.timing.firstSeen = true
+				e.timing.first, e.timing.firstOK = progressElapsed(elapsed)
+			}
 		}
 	case strings.HasPrefix(event, "finished:"):
-		size, err := strconv.ParseInt(strings.TrimPrefix(event, "finished:"), 10, 64)
+		raw, elapsed, _ := strings.Cut(strings.TrimPrefix(event, "finished:"), ":")
+		size, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || size < 0 || e.transferAt.IsZero() {
 			return
 		}
 		e.size = size
-		e.stage("source_transfer", e.transferAt, e.size, true)
-		e.transferAt = time.Time{}
 		e.postAt = time.Now()
+		wall := e.postAt.Sub(e.transferAt)
+		e.elapsed("source_transfer", wall, e.size)
+		e.transferDetails(wall, elapsed)
+		e.transferAt = time.Time{}
+	case strings.HasPrefix(event, "pp:"):
+		e.processorDetails(strings.TrimPrefix(event, "pp:"))
 	case strings.HasPrefix(event, "mp3_overlap:") && !e.postAt.IsZero():
 		ms, err := strconv.ParseInt(strings.TrimPrefix(event, "mp3_overlap:"), 10, 64)
 		if err == nil && ms >= 0 && ms < 24*time.Hour.Milliseconds() {
-			logMediaElapsed(e.ctx, "mp3_overlap", e.source, time.Duration(ms)*time.Millisecond, 0, true, "format", e.format, "quality", e.quality)
+			e.elapsed("mp3_overlap", time.Duration(ms)*time.Millisecond, 0)
 		}
 	case event == "complete":
+		if op := mediaOperationFromContext(e.ctx); op != nil && e.timing.single && !e.postAt.IsZero() && op.tracks == 1 {
+			props := e.timing.props
+			op.stream.Store(&props)
+		}
 		e.stage("source_postprocess", e.postAt, 0, true)
 		e.postAt = time.Time{}
 		e.preparedAt = time.Now()
@@ -196,6 +214,7 @@ func (e *downloadEvents) refineDiskEstimate(data string) {
 	if format == "vorbis" {
 		format = "ogg"
 	}
+	e.timing.props.seconds = int(math.Round(seconds))
 	output := estimateTrackBytes(int(math.Ceil(seconds)), format, e.quality)
 	source, err := strconv.ParseFloat(size, 64)
 	peak := diskBatchFactor * output

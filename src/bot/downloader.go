@@ -833,7 +833,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	started := time.Now()
 	vkMP3 := vkFixedMP3(url, format, quality)
 	var postprocessorArgs []string
-	streamMP3 := d.youtubeMP3Stream && !playlist && format == "mp3" && quality == "best" && singleYouTubeID(url) != ""
+	singleYouTube := !playlist && singleYouTubeID(url) != ""
+	streamMP3 := d.youtubeMP3Stream && singleYouTube && format == "mp3" && quality == "best"
 	if streamMP3 || !vkMP3 && constantBitrate(format, quality) {
 		name, payload, processor := "mp3_bitrate.py", extractors.MP3Bitrate, "MusicBotMP3Bitrate:bitrate="+quality
 		if streamMP3 {
@@ -857,11 +858,15 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	template := "after_move:%(.{id,title,track,artist,uploader,channel,duration,duration_string,filepath,ext,playlist_index,extractor,extractor_key,webpage_url})j"
 	// argsFor downloads the given playlist items and logs each start to progressFile.
 	argsFor := func(items []int, progressFile string) []string {
+		progressTemplate := "download:" + mediaEventPrefix + "%(progress.status)s:%(progress.downloaded_bytes)j"
+		if singleYouTube {
+			progressTemplate += ":%(progress.elapsed)j"
+		}
 		args := append(d.commonArgs(),
 			"--no-simulate",
 			"--no-abort-on-error",
 			"--progress", "--newline", "--progress-delta", "1",
-			"--progress-template", "download:"+mediaEventPrefix+"%(progress.status)s:%(progress.downloaded_bytes)j",
+			"--progress-template", progressTemplate,
 			"--print", "before_dl:"+mediaEventPrefix+"transfer",
 			"--print", "after_move:"+mediaEventPrefix+"complete",
 			"--sleep-interval", "0",
@@ -886,8 +891,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 				args = append(args, "--format-sort", "ext:m4a")
 			}
 		}
-		if !playlist && singleYouTubeID(url) != "" {
-			args = append(args, "--print", diskEstimateTemplate, "--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
+		if singleYouTube {
+			args = append(args, "--print", diskEstimateTemplate, "--print", streamInfoTemplate, "--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
 		}
 		if playlist {
 			positions := make([]string, len(items))
@@ -1376,6 +1381,9 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 		cmd.Stdout = &stdout
 	}
 	cmd.Stderr = stderr
+	if attempts, _ := ctx.Value(searchAttemptsKey{}).(*int64); attempts != nil {
+		(*attempts)++
+	}
 	err := runMediaCommand(ctx, cmd)
 	if errors.Is(err, errGroupUnresolved) {
 		return nil, "", err
