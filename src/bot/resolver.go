@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 )
 
 var (
+	soundCloudShare = regexp.MustCompile(`^https://on\.soundcloud\.com/[A-Za-z0-9_-]+/?(?:\?[^#]*)?$`)
 	metaTagPattern  = regexp.MustCompile(`(?is)<meta\s+[^>]*>`)
 	metaAttrPattern = regexp.MustCompile(`(?is)([a-zA-Z_:.-]+)\s*=\s*["']([^"']*)["']`)
 	titlePattern    = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
@@ -27,6 +29,22 @@ var (
 // metadata: yt-dlp has no extractor for these services, so its generic probe only downloads the
 // page, slowly or not at all (Yandex blocks the server's country).
 func (a *app) inspectURL(ctx context.Context, rawURL string) (mediaPreview, error) {
+	// Short links are opaque and can name private or mutable content. Share
+	// only an in-flight lookup of exactly the same URL, including its query.
+	// Do not infer identity or access from a slug, or retain redirect aliases.
+	if soundCloudShare.MatchString(rawURL) {
+		preview, err := a.shortLinks.doContext(ctx, rawURL, func(work context.Context) (mediaPreview, error) {
+			work, cancel := context.WithTimeout(work, 45*time.Second)
+			defer cancel()
+			return a.downloader.preview(work, rawURL)
+		})
+		preview.Tracks = slices.Clone(preview.Tracks)
+		if preview.probe != nil {
+			probe := *preview.probe
+			preview.probe = &probe
+		}
+		return preview, err
+	}
 	if !requiresMusicResolution(rawURL) {
 		return a.downloader.preview(ctx, rawURL)
 	}

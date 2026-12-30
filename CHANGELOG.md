@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Coalesce concurrent previews of identical SoundCloud short links. Resolve later visits again and keep different query strings separate.
 - Offer optional private exact-title matches from the sender’s own recent YouTube downloads. Keep full search available and shared search pages independent (`HISTORY_SEARCH=false` by default).
 - Trim SQLite stage metrics by the first expired row ID instead of materializing a list of 50,000 retained IDs. Keep the same age and count limits.
 - Start text lookups while Telegram acknowledges the search status. Send choices directly for a warm page without a separate progress message.

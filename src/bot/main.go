@@ -122,6 +122,7 @@ type app struct {
 	flights       flightGroup
 	searches      searchCache
 	sourceFlights sourceFlightGroup
+	shortLinks    sharedFlights[mediaPreview]
 	metrics       metricsCache
 	pollStatus    *updatePollStatus
 	receipts      sync.Map // normal update owner -> *deliveryReceipt
