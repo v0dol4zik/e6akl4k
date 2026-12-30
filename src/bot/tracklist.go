@@ -65,6 +65,9 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 	var diskErr error
 	width := min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers, a.cfg.LookupWorkers+a.cfg.LookupQueueSize)
 	err := a.windowedTracks(ctx, max(end-start+1, 0), width, playlistBatchTracks, func(ctx context.Context, i int) preparedTrack {
+		if receiptFrom(ctx).sent(start + i) {
+			return preparedTrack{results: []downloadResult{{Position: start + i, Total: last}}}
+		}
 		return a.prepareTracklistPosition(ctx, tracks, start+i, last, format, quality, lang, cache, &admission, reporter)
 	}, func(_ int, track preparedTrack) error {
 		if errors.Is(track.err, errDiskFull) {

@@ -5,7 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+
+	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 
 	tg "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -164,6 +169,118 @@ func TestDeliveryRecovery(t *testing.T) {
 			if err = s.db.QueryRow(`SELECT COUNT(*) FROM delivery_receipts`).Scan(&n); err != nil || n != 0 {
 				t.Fatal(n, err)
 			}
+		})
+	}
+}
+
+func TestTracklistRetryAfterRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end int
+		confirmed  []int
+		want       []int
+	}{
+		{"interrupted", 1, 2, nil, []int{2}},
+		{"gaps", 3, 7, []int{3, 5, 7}, []int{4, 6}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBatchHarness(t)
+			a, s, ctx := h.app, h.state, t.Context()
+			a.downloader.bin, _ = fakeSearchYTDLP(t)
+			tracks := make([]exportTrack, tc.end)
+			for i := range tracks {
+				id := fmt.Sprintf("clip%07d", i+1)
+				tracks[i].Title = id
+				entry := cachedAudio{Key: sourceCacheKey("youtube", id, "mp3", "320"), FileID: fmt.Sprintf("cached-%d", i+1), Title: id, Format: "mp3", Quality: "320"}
+				if err := s.putCachedAudio(ctx, entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := pendingURL{ChatID: 10, UserID: 10, Delivery: "individual", RangeStart: tc.start, RangeEnd: tc.end,
+				Preview: mediaPreview{IsPlaylist: true, Extractor: tracklistExtractor, Tracks: tracks, TrackCount: len(tracks)}}
+			key, err := a.storeURL(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := tg.Update{UpdateID: 10, CallbackQuery: batchCallback("dl:mp3:320:" + key)}
+			if _, err := s.persistUpdate(ctx, u); err != nil {
+				t.Fatal(err)
+			}
+			if tc.confirmed == nil {
+				child, cancel := context.WithCancel(ctx)
+				defer cancel()
+				a.ctx, h.onSendAudio = child, cancel
+				if a.handleUpdate(u) {
+					t.Fatal("interrupted delivery was acknowledged")
+				}
+				h.onSendAudio = nil
+				if calls := h.snapshot(); h.count("sendAudio", calls) != 1 || !slices.ContainsFunc(calls, func(c telegramCall) bool { return c.audio == "cached-1" }) {
+					t.Fatal("expected only the first cached track before shutdown")
+				}
+				checkTracks(t, s, 1, 1)
+			} else {
+				r := &deliveryReceipt{id: u.UpdateID, store: s, Pending: p, Format: "mp3", Quality: "320", Confirmed: make(map[int]bool)}
+				for _, pos := range tc.confirmed {
+					a.confirmMedia(r, true, true, pos)
+				}
+			}
+
+			// A full lookup gate aborts preparation before the first part reaches delivery.
+			h.app = newAppWithServices(ctx, a.bot, a.downloader, s, a.cfg)
+			bin, queries := fakeSearchYTDLP(t)
+			h.app.downloader.bin = bin
+			h.app.lookups = queue.NewGate(1, 0)
+			_, release, err := h.app.lookups.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !h.app.handleUpdate(u) {
+				t.Fatal("recovery failed")
+			}
+			if err := s.finishUpdate(ctx, u.UpdateID, true); err != nil {
+				t.Fatal(err)
+			}
+			data := "dl:mp3:320:" + h.pendingKey(t)
+			if tc.confirmed != nil {
+				// A second refusal must also preserve the original positions.
+				h.app.handleCallback(batchCallback(data))
+			}
+			release()
+			calls := h.snapshot()
+			if len(calls) == 0 || h.count("sendAudio", calls) != 0 {
+				t.Fatal("unexpected delivery during rejection")
+			}
+			if last := calls[len(calls)-1]; last.text != locale.Text("queue_full", "en") || !strings.Contains(last.markup, data) {
+				t.Fatal("missing retry keyboard")
+			}
+
+			retry := tg.Update{UpdateID: 11, CallbackQuery: batchCallback(data)}
+			if _, err := s.persistUpdate(ctx, retry); err != nil {
+				t.Fatal(err)
+			}
+			if !h.app.handleUpdate(retry) {
+				t.Fatal("retry failed")
+			}
+			var sent []telegramCall
+			for _, call := range h.snapshot() {
+				if call.method == "sendAudio" {
+					sent = append(sent, call)
+				}
+			}
+			if len(sent) != len(tc.want) {
+				t.Fatalf("retried %d tracks, want positions %v", len(sent), tc.want)
+			}
+			var searches []string
+			for i, pos := range tc.want {
+				searches = append(searches, tracks[pos-1].Title)
+				if sent[i].audio != fmt.Sprintf("cached-%d", pos) || !strings.Contains(sent[i].form.Get("caption"), fmt.Sprintf("[%d/%d]", pos, tc.end)) {
+					t.Errorf("expected position %d, got %+v", pos, sent[i])
+				}
+			}
+			if got := strings.Fields(string(mustReadFile(t, queries))); !slices.Equal(got, searches) {
+				t.Errorf("searched %v, want %v", got, searches)
+			}
+			checkTracks(t, s, tc.end-tc.start+1, tc.end-tc.start+1)
 		})
 	}
 }
