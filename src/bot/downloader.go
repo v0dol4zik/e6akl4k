@@ -243,6 +243,7 @@ type downloader struct {
 	maxPlaylistTracks   int
 	ytdlpSleepRequests  int
 	ytdlpFragments      int
+	youtubeMP3Stream    bool
 	// youtubeClients and youtubeCookieClients pin the player clients of the anonymous and the
 	// signed-in YouTube download; empty keeps yt-dlp's defaults.
 	youtubeClients       string
@@ -832,8 +833,13 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	started := time.Now()
 	vkMP3 := vkFixedMP3(url, format, quality)
 	var postprocessorArgs []string
-	if !vkMP3 && constantBitrate(format, quality) {
-		dir, err := os.MkdirTemp(d.downloadDir, ".mp3-bitrate-*")
+	streamMP3 := d.youtubeMP3Stream && !playlist && format == "mp3" && quality == "best" && singleYouTubeID(url) != ""
+	if streamMP3 || !vkMP3 && constantBitrate(format, quality) {
+		name, payload, processor := "mp3_bitrate.py", extractors.MP3Bitrate, "MusicBotMP3Bitrate:bitrate="+quality
+		if streamMP3 {
+			name, payload, processor = "mp3_stream.py", extractors.MP3Stream, "MusicBotMP3Stream"
+		}
+		dir, err := os.MkdirTemp(d.downloadDir, ".mp3-processor-*")
 		if err != nil {
 			return "", err
 		}
@@ -842,11 +848,11 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(path, "mp3_bitrate.py"), extractors.MP3Bitrate, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(path, name), payload, 0o600); err != nil {
 			return "", err
 		}
-		// Check the original stream before ExtractAudio and the after_move manifest.
-		postprocessorArgs = []string{"--plugin-dirs", dir, "--use-postprocessor", "MusicBotMP3Bitrate:bitrate=" + quality}
+		// Run before ExtractAudio: it skips a finished MP3 or handles the original as usual.
+		postprocessorArgs = []string{"--plugin-dirs", dir, "--use-postprocessor", processor}
 	}
 	template := "after_move:%(.{id,title,track,artist,uploader,channel,duration,duration_string,filepath,ext,playlist_index,extractor,extractor_key,webpage_url})j"
 	// argsFor downloads the given playlist items and logs each start to progressFile.

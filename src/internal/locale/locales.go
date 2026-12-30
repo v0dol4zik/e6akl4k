@@ -188,6 +188,7 @@ var texts = map[string]map[string]string{
 	"perf_source_probe":              {"ru": "проверка источника", "en": "source probe"},
 	"perf_source_extract":            {"ru": "подготовка источника", "en": "source preparation"},
 	"perf_source_transfer":           {"ru": "получение аудио", "en": "audio transfer"},
+	"perf_mp3_overlap":               {"ru": "из них параллельно с MP3", "en": "of which overlapped MP3 encoding"},
 	"perf_source_postprocess":        {"ru": "обработка аудио", "en": "audio processing"},
 	"perf_telegram_upload":           {"ru": "загрузка в Telegram", "en": "telegram upload"},
 	"perf_telegram_file_id_send":     {"ru": "отправка по file_id", "en": "file_id delivery"},

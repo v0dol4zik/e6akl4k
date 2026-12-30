@@ -99,6 +99,7 @@ func main() {
 	dl.maxPlaylistTracks = cfg.MaxPlaylistTracks
 	dl.ytdlpSleepRequests = cfg.YTDLPSleepRequests
 	dl.ytdlpFragments = cfg.YTDLPFragments
+	dl.youtubeMP3Stream = cfg.YouTubeMP3Stream
 	dl.youtubeClients = cfg.YTDLPYouTubeClients
 	dl.youtubeCookieClients = cfg.YTDLPYouTubeCookieClients
 	dl.yandexProxy = cfg.YandexProxy

@@ -32,6 +32,7 @@ type Config struct {
 	BatchDownloadWorkers int
 	BatchStreamResults   bool
 	YouTubeSingleExtract bool
+	YouTubeMP3Stream     bool
 	LookupWorkers        int
 	LookupQueueSize      int
 	ArchiveWorkers       int
@@ -88,6 +89,9 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	if cfg.YouTubeSingleExtract, err = strictEnvBool("YOUTUBE_SINGLE_EXTRACT", true); err != nil {
+		return Config{}, err
+	}
+	if cfg.YouTubeMP3Stream, err = strictEnvBool("YOUTUBE_MP3_STREAM", true); err != nil {
 		return Config{}, err
 	}
 	if cfg.YTDLPSleepRequests, err = strictEnvInt("YTDLP_SLEEP_REQUESTS", 0, 0, 60); err != nil {

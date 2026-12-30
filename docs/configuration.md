@@ -47,6 +47,7 @@ chmod 600 .env
 | `DOWNLOAD_QUEUE_SIZE` | `0` | Waiting download slots. Zero rejects excess work immediately. |
 | `BATCH_DOWNLOAD_WORKERS` | `3` | Concurrent tracks per collection, from 1 to 3, within `DOWNLOAD_WORKERS`. Set to `1` for sequential preparation. If one playlist can occupy every download slot, allow a small positive `DOWNLOAD_QUEUE_SIZE` so other users can wait. |
 | `BATCH_STREAM_RESULTS` | `false` | Send fresh batch links as soon as their turn is ready, in input order. At most `BATCH_DOWNLOAD_WORKERS` tracks are in preparation or awaiting delivery. `false` preserves audio albums. ZIP and batches containing duplicate source aliases keep album preparation. |
+| `YOUTUBE_MP3_STREAM` | `true` | Start the MP3 BEST encoder during a single YouTube WebM/Opus transfer. The completed source stays available for ordinary processing if verification fails. Set `false` for sequential processing. Does not affect explicit bitrates, other formats or multi-item yt-dlp runs. |
 | `YOUTUBE_SINGLE_EXTRACT` | `true` | With a chosen or saved format, defer a new single-video YouTube link's full extraction to the download. yt-dlp rejects live/unknown-duration/oversized media before transfer. A rejected item may need a metadata-only probe for lighter-format buttons. Text search, inline and recognized results use the same path when the video ID matches. Set `false` to restore the full preview path. |
 | `LOOKUP_WORKERS` | `2` | Concurrent preview and search jobs, from 1 to 32. |
 | `LOOKUP_QUEUE_SIZE` | `40` | Waiting lookup jobs. |
@@ -125,6 +126,7 @@ In a private chat, admins can use `/perf last` after a download to see their own
 - `search_lookup` measures provider lookup and ranking. A warm search uses mode `search_cache` and appears as “cached search” in `/perf last`. This is independent of the Telegram audio cache and does not count as a delivered file cache hit. `search_results` measures elapsed time through Telegram accepting the result keyboard.
 - `choice_wait` sums intervals from accepted prompts to the arrival of their selection updates. It includes Telegram transit. `selection_to_delivery` runs from the last choice to first confirmed delivery.
 - `request_first_delivery` and `request_total` include choice time. `first_delivery_processing` and `request_processing` exclude it. These milestones overlap. Source extraction, transfer and postprocessing already contribute to `source_download`.
+- `mp3_overlap` is the part of `source_transfer` during which the MP3 BEST pipeline was also running. It is not extra time or a direct estimate of the saving. `source_postprocess` is the time left after transfer, including tags and cover art. Compare `selection_to_delivery` on similar uncached tracks.
 - The inline clock starts at the selected query update. For a cached inline result Telegram's chosen-result feedback is the available delivery signal.
 
 ## Error reports

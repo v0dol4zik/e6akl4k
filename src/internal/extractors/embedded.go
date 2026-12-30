@@ -15,6 +15,9 @@ var Newgrounds []byte
 //go:embed mp3/mp3_bitrate.py
 var MP3Bitrate []byte
 
+//go:embed mp3/mp3_stream.py
+var MP3Stream []byte
+
 //go:embed shazam/shazam_recognize.py
 var Shazam string
 
