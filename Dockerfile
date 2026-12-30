@@ -25,6 +25,8 @@ COPY requirements-shazam.txt /tmp/requirements-shazam.txt
 # so apt-get update gets a hard limit and a fresh run on retry. Installation has a separate
 # limit to allow dpkg to finish configuring packages on a busy server; all downloads keep
 # connect, stall and retry limits.
+# Unpack the verified yt-dlp zipapp (including EJS) and compile its modules
+# once. Zip imports otherwise recompile Python on every search and download.
 RUN fetch() { \
         curl -fsSL --connect-timeout 20 --speed-limit 1024 --speed-time 30 \
             --retry 5 --retry-delay 2 --retry-all-errors "$@"; \
@@ -62,7 +64,9 @@ RUN fetch() { \
     && fetch "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/yt-dlp" -o /tmp/yt-dlp \
     && fetch "https://github.com/yt-dlp/yt-dlp/releases/download/${YTDLP_VERSION}/SHA2-256SUMS" -o /tmp/yt-dlp.sha256 \
     && (cd /tmp && grep ' yt-dlp$' yt-dlp.sha256 | sha256sum -c -) \
-    && install -m 0755 /tmp/yt-dlp /usr/local/bin/yt-dlp \
+    && python3 -m zipfile -e /tmp/yt-dlp /opt/yt-dlp \
+    && python3 -m compileall -q /opt/yt-dlp \
+    && printf '%s\n' '#!/bin/sh' 'exec /usr/bin/python3 -I /opt/yt-dlp "$@"' > /usr/local/bin/yt-dlp \
     && fetch "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${DENO_ASSET}" -o "/tmp/${DENO_ASSET}" \
     && fetch "https://github.com/denoland/deno/releases/download/v${DENO_VERSION}/${DENO_ASSET}.sha256sum" -o "/tmp/${DENO_ASSET}.sha256sum" \
     && (cd /tmp && sha256sum -c "${DENO_ASSET}.sha256sum") \
@@ -73,7 +77,7 @@ RUN fetch() { \
     && echo "${BGUTIL_PLUGIN_SHA256}  /tmp/bgutil-ytdlp-pot-provider.zip" | sha256sum -c - \
     && unzip -tq /tmp/bgutil-ytdlp-pot-provider.zip \
     && install -D -m 0644 /tmp/bgutil-ytdlp-pot-provider.zip /opt/yt-dlp-plugins/bgutil-ytdlp-pot-provider.zip \
-    && yt-dlp --version \
+    && test "$(yt-dlp --version)" = "$YTDLP_VERSION" \
     && python3 -c "import mutagen" \
     && deno --version \
     && rm -f /tmp/deno.zip /tmp/yt-dlp /tmp/yt-dlp.sha256 "/tmp/${DENO_ASSET}.sha256sum" /tmp/bgutil-ytdlp-pot-provider.zip /tmp/requirements-shazam.txt \

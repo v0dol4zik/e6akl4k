@@ -315,7 +315,11 @@ When a recovery receipt exists, its confirmation and both counters normally comm
 ## Updating external tools
 
 The Dockerfile pins `yt-dlp` and Deno through build arguments and verifies
-their published SHA-256 checksums. Change `YTDLP_VERSION` or `DENO_VERSION`,
+their published SHA-256 checksums. During the image build, the verified yt-dlp
+archive (including EJS) is unpacked under `/opt/yt-dlp` and byte-compiled.
+`/usr/local/bin/yt-dlp` launches this directory with isolated Python. Each
+invocation still runs in a separate process. Cookie handling is unchanged.
+Change `YTDLP_VERSION` or `DENO_VERSION`,
 then run `./deploy.sh` to build a new image and keep the previous one available
 for rollback.
 
