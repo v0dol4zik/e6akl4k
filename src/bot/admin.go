@@ -535,13 +535,20 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			switch stage {
 			case "search_lookup":
 				lines = append(lines, locale.Text("perf_search_attempts", lang)+" · "+strconv.FormatInt(trace.searchAttempts, 10))
+				if trace.searchAttempts == 1 && !searchCached {
+					lines = append(lines, trace.searchProfile.lines(lang)...)
+				}
 			case "source_extract":
 				if extractions == 1 {
-					lines = append(lines, perfSubstages(lang, stage, elapsed)...)
+					var profile *youtubeProfile
+					if trace.stream != nil && transfers == 1 {
+						profile = trace.stream.profile
+					}
+					lines = append(lines, perfSubstages(lang, stage, elapsed, profile)...)
 				}
 			case "source_transfer", "source_postprocess":
 				if transfers == 1 {
-					lines = append(lines, perfSubstages(lang, stage, elapsed)...)
+					lines = append(lines, perfSubstages(lang, stage, elapsed, nil)...)
 				}
 			}
 		}
@@ -567,19 +574,22 @@ func (s streamProperties) describe(lang string, input, output int64, elapsed map
 	if output > 0 {
 		lines = append(lines, locale.Text("perf_output", lang)+" · "+humanSize(output, lang))
 	}
+	if s.split {
+		lines = append(lines, locale.Text("perf_mp3_split", lang))
+	}
 	if d := elapsed["mp3_encode"]; d > 0 && s.seconds > 0 {
 		lines = append(lines, fmt.Sprintf("%s · %.1f×", locale.Text("perf_mp3_encode", lang), float64(s.seconds)/d.Seconds()))
 	}
 	return lines
 }
 
-func perfSubstages(lang, stage string, elapsed map[string]time.Duration) []string {
-	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_remaining"}
+func perfSubstages(lang, stage string, elapsed map[string]time.Duration, profile *youtubeProfile) []string {
+	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_headers", "transfer_body", "transfer_remaining", "cover_async"}
 	switch stage {
 	case "source_extract":
 		names = []string{"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets"}
 	case "source_postprocess":
-		names = []string{"mp3_finish", "audio_extract", "audio_tags", "cover_embed"}
+		names = []string{"mp3_finish", "audio_extract", "tags_cover", "audio_tags", "cover_embed"}
 	}
 	var lines []string
 	for _, name := range names {
@@ -593,10 +603,13 @@ func perfSubstages(lang, stage string, elapsed map[string]time.Duration) []strin
 			name = "audio_check"
 		}
 		prefix := "  · "
-		if name == "cover_convert" || name == "transfer_availability" {
+		if name == "cover_convert" || name == "transfer_availability" || name == "transfer_headers" || name == "transfer_body" {
 			prefix = "    ↳ "
 		}
 		lines = append(lines, prefix+locale.Text("perf_"+name, lang)+" · "+shortDuration(d))
+		if name == "extract_metadata" {
+			lines = append(lines, profile.lines(lang)...)
+		}
 	}
 	return lines
 }

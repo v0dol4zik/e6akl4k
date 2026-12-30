@@ -111,6 +111,24 @@ func (e *downloadEvents) event(line string) {
 		e.refineDiskEstimate(strings.TrimPrefix(event, "space:"))
 	case e.preparation != nil && (event == "ready" || event == "metadata" || event == "selected"):
 		e.preparation.mark(event, time.Now())
+	case e.preparation != nil && strings.HasPrefix(event, "profile:"):
+		t := e.preparation
+		if !t.metadata.IsZero() && t.selected.IsZero() && !t.profileSeen {
+			t.profile = parseYouTubeProfile(strings.TrimPrefix(event, "profile:"))
+		} else {
+			t.profile = nil
+		}
+		t.profileSeen = true
+	case e.timing.single && !e.transferAt.IsZero() && strings.HasPrefix(event, "block:"):
+		t := &e.timing
+		if v, ok := profileNumbers(strings.TrimPrefix(event, "block:"), 2); ok && !t.blockSeen {
+			t.headers = time.Duration(v[0]) * time.Millisecond
+			t.body = time.Duration(v[1]) * time.Millisecond
+			t.blockOK = true
+		} else {
+			t.blockOK = false
+		}
+		t.blockSeen = true
 	case event == "transfer":
 		e.timing = transferTiming{}
 		e.transferAt = time.Now()
@@ -150,6 +168,8 @@ func (e *downloadEvents) event(line string) {
 		if err == nil && ms >= 0 && ms < 24*time.Hour.Milliseconds() {
 			e.elapsed("mp3_overlap", time.Duration(ms)*time.Millisecond, 0)
 		}
+	case event == "split" && !e.postAt.IsZero() && e.timing.single:
+		e.timing.props.split = true
 	case event == "complete":
 		if op := mediaOperationFromContext(e.ctx); op != nil && e.timing.single && !e.postAt.IsZero() && op.tracks == 1 {
 			props := e.timing.props

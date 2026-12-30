@@ -52,6 +52,7 @@ type searchAttemptsKey struct{}
 type searchResult struct {
 	page     searchPage
 	attempts int64
+	profile  *youtubeProfile
 	admitted time.Time // zero for a cache hit or a rejected lookup
 	cached   bool
 }
@@ -116,7 +117,7 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 		}
 		defer release()
 		r := searchResult{admitted: time.Now()}
-		work = context.WithValue(work, searchAttemptsKey{}, &r.attempts)
+		work = context.WithValue(work, searchAttemptsKey{}, &r)
 		r.page, err = a.downloader.searchYouTubePage(work, query)
 		if work.Err() != nil {
 			return r, work.Err()
@@ -128,6 +129,11 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 	})
 	if op := mediaOperationFromContext(ctx); op != nil {
 		op.searchAttempts.Add(result.attempts)
+		// A late joiner saw only part of the shared process. A retry or cache
+		// hit likewise has no single HTTP profile matching its lookup timer.
+		if err == nil && result.attempts == 1 && !result.admitted.Before(started) {
+			op.searchProfile.Store(result.profile)
+		}
 	}
 	if !result.cached {
 		if result.admitted.IsZero() {

@@ -9,6 +9,18 @@ ARG BUILD_COMMIT
 ARG BUILD_DATE
 RUN bash build-bot.sh /out/musicbot
 
+# Optional: native amd64 image builds can include a private fast encoder.
+# Neither Clang nor a system-wide library override belongs in the runtime.
+FROM debian:bookworm-slim AS encoder
+ARG BUILD_FAST_LAME=0
+COPY tools/build-lame.sh /build-lame.sh
+RUN mkdir /opt/musicbot-lame && case "$BUILD_FAST_LAME" in 0|1) ;; *) exit 1 ;; esac \
+    && if [ "$BUILD_FAST_LAME" = 1 ] && [ "$(dpkg --print-architecture)" = amd64 ]; then \
+        apt-get update && apt-get install -y --no-install-recommends ca-certificates curl clang-14 gcc libc6-dev make \
+        && curl -fsSL --retry 4 --max-time 120 https://deb.debian.org/debian/pool/main/l/lame/lame_3.100.orig.tar.gz -o /tmp/lame_3.100.orig.tar.gz \
+        && CC=clang-14 bash /build-lame.sh /tmp/lame_3.100.orig.tar.gz /opt/musicbot-lame; \
+    fi
+
 FROM debian:bookworm-slim
 LABEL io.github.e6akl4k.delivery-receipts="1"
 
@@ -94,6 +106,7 @@ ENV HOME=/home/musicbot \
     TELEGRAM_FILE_DIR=/var/lib/telegram-bot-api \
     SHAZAM_PYTHON=/opt/shazam/bin/python \
     LOG_FORMAT=json
+COPY --from=encoder /opt/musicbot-lame/ /opt/musicbot-lame/
 COPY --from=build /out/musicbot /usr/local/bin/musicbot
 USER 10001:10001
 

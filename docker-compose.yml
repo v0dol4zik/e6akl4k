@@ -1,7 +1,10 @@
 services:
   music_bot:
     image: ${MUSICBOT_IMAGE:-musicbot:latest}
-    build: .
+    build:
+      context: .
+      args:
+        BUILD_FAST_LAME: "${BUILD_FAST_LAME:-0}"
     restart: unless-stopped
     init: true
     # Compose truncates to whole seconds for Engine. Keep at least 10s extra.

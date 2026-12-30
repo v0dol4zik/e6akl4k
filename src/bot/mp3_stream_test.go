@@ -39,12 +39,33 @@ func TestStreamMP3Best(t *testing.T) {
 	}
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anoisesrc=seed=17:d=4:r=48000", "-c:a", "libopus", media)
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover)
+	webp := filepath.Join(root, "cover.webp")
+	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64", "-frames:v", "1", webp)
+	data, err := os.ReadFile(media)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/noise.webm":
 			requests.Add(1)
+			if delay := r.URL.Query().Get("pause"); delay != "" {
+				if delay == "headers" {
+					time.Sleep(220 * time.Millisecond)
+				}
+				w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				if delay == "body" {
+					time.Sleep(220 * time.Millisecond)
+				}
+				_, _ = w.Write(data)
+				return
+			}
 			http.ServeFile(w, r, media)
+		case "/cover.webp":
+			http.ServeFile(w, r, webp)
 		case "/cover.jpg":
 			http.ServeFile(w, r, cover)
 		default:
@@ -55,16 +76,11 @@ func TestStreamMP3Best(t *testing.T) {
 	const id = "abcdefghijk"
 	const raw = "https://youtu.be/" + id
 	input := filepath.Join(root, "input.json")
-	dump, err := json.Marshal(map[string]any{
+	base := map[string]any{
 		"id": id, "extractor": "youtube", "title": "Local fixture", "artist": "Testing",
 		"webpage_url": raw, "duration": 4, "ext": "webm", "vcodec": "none",
 		"acodec": "opus", "url": srv.URL + "/noise.webm", "thumbnail": srv.URL + "/cover.jpg",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(input, dump, 0600); err != nil {
-		t.Fatal(err)
+		"album": "Demo", "track_number": 2, "description": "Metadata test", "upload_date": "20260815",
 	}
 	t.Setenv("FIXTURE", input)
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -72,16 +88,27 @@ func TestStreamMP3Best(t *testing.T) {
 	if err := os.WriteFile(ytdlp, []byte(`#!/bin/bash
 set -eu
 [[ ${!#} == https://youtu.be/abcdefghijk ]]
-exec "$REAL_YT_DLP" "${@:1:$#-2}" --proxy '' --load-info-json "$FIXTURE"
+if [[ "$SCENARIO" == webp* ]]; then
+  sed "s/COUNTDOWN/$(($(date +%s)+2))/" "$FIXTURE" >"$FIXTURE.tmp"
+  FIXTURE="$FIXTURE.tmp"
+fi
+# The loopback transfer itself can take just 3 ms. Give Go time to
+# consume before_dl before the independent progress.elapsed clock starts.
+# A later available_at still governs the two WebP countdown cases.
+exec "$REAL_YT_DLP" "${@:1:$#-2}" --sleep-interval 0.1 --proxy '' --load-info-json "$FIXTURE"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "ffmpeg"), []byte(`#!/bin/sh
 case " $* " in
+    *" -bsf:v mjpeg2jpeg "*) if [ "$SCENARIO" = webp_retry ] && [ ! -f "$MARKER.retry" ]; then touch "$MARKER.retry"; echo 'fixture conversion error' >&2; exit 2; fi;;
+    *.artwork.mp3*) if [ "$SCENARIO" = mux_error ]; then echo 'fixture mux error' >&2; exit 2; fi;;
     *" -i pipe:0 "*)
         touch "$MARKER"
         case "$SCENARIO" in
             broken_pipe) exit 19;;
+            split_encoder) case " $* " in *" -f nut -i "*) exit 19;; esac;;
+            split_decoder) case " $* " in *" -f nut pipe:1 "*) "$REAL_FFMPEG" "$@"; exit 19;; esac;;
             truncated)
                 for out do :; done
                 cat >/dev/null
@@ -92,20 +119,56 @@ exec "$REAL_FFMPEG" "$@"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
-	var reference string
+	reference := map[string]string{}
 	for _, tc := range []struct {
 		name, quality    string
 		enabled, overlap bool
 	}{
 		{"serial", "best", false, false}, {"stream", "best", true, true},
 		{"broken_pipe", "best", true, false}, {"truncated", "best", true, false},
-		{"fixed", "128", false, false},
+		{"mux_error", "best", true, true}, {"split", "best", true, true}, {"split_decoder", "best", true, false},
+		{"split_encoder", "best", true, false}, {"fixed", "128", false, false},
+		{"serial_webp", "best", false, false}, {"webp", "best", true, true}, {"webp_retry", "best", true, true},
+		{"serial_chapters", "best", false, false}, {"chapters", "best", true, true},
+		{"serial_none", "best", false, false}, {"none", "best", true, true},
 	} {
+		variant := "jpeg"
+		base["url"] = srv.URL + "/noise.webm"
+		if tc.name == "stream" {
+			base["url"] = srv.URL + "/noise.webm?pause=headers"
+		}
+		if tc.name == "fixed" {
+			base["url"] = srv.URL + "/noise.webm?pause=body"
+		}
+		base["thumbnail"] = srv.URL + "/cover.jpg"
+		delete(base, "available_at")
+		delete(base, "chapters")
+		switch {
+		case strings.Contains(tc.name, "webp"):
+			variant = "webp"
+			base["thumbnail"] = srv.URL + "/cover.webp"
+			if tc.enabled {
+				base["available_at"] = "COUNTDOWN"
+			}
+		case strings.HasSuffix(tc.name, "chapters"):
+			variant = "chapters"
+			base["chapters"] = []map[string]any{{"title": "Intro", "start_time": 0, "end_time": 2}, {"title": "Outro", "start_time": 2, "end_time": 4}}
+		case strings.HasSuffix(tc.name, "none"):
+			variant = "none"
+			delete(base, "thumbnail")
+		}
+		dump, err := json.Marshal(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(input, []byte(strings.ReplaceAll(string(dump), `"COUNTDOWN"`, "COUNTDOWN")), 0600); err != nil {
+			t.Fatal(err)
+		}
 		dir := t.TempDir()
 		marker := filepath.Join(dir, "started")
 		t.Setenv("MARKER", marker)
 		t.Setenv("SCENARIO", tc.name)
-		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled}
+		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled, canSplitMP3: func() bool { return strings.HasPrefix(tc.name, "split") }}
 		preview := mediaPreview{URL: raw, SourceID: id, direct: true, TrackCount: 1, DurationSeconds: 4}
 		op := newMediaOperation("single")
 		op.configure(pendingURL{Preview: preview}, "mp3", tc.quality)
@@ -125,17 +188,29 @@ exec "$REAL_FFMPEG" "$@"
 		if _, err := os.Stat(marker); (err == nil) != tc.enabled {
 			t.Fatalf("%s: stream attempt=%v", tc.name, err)
 		}
-		if props := op.stream.Load(); props == nil || props.seconds != 4 || props.codec != "opus" {
+		if props := op.stream.Load(); props == nil || props.seconds != 4 || props.codec != "opus" || props.split != (tc.name == "split") {
 			t.Fatalf("%s: stream properties = %+v", tc.name, props)
 		}
 		counts := map[string]int{}
 		for len(recorder.samples) > 0 {
-			counts[(<-recorder.samples).Stage]++
+			sample := <-recorder.samples
+			counts[sample.Stage]++
+			if (tc.name == "stream" || tc.name == "fixed") && (sample.Stage == "transfer_headers" || sample.Stage == "transfer_body") {
+				t.Logf("%s: %s %dms", tc.name, sample.Stage, sample.ElapsedMS)
+				if (tc.name == "stream") == (sample.Stage == "transfer_headers") && sample.ElapsedMS < 200 {
+					t.Errorf("%s missed delay in %s", tc.name, sample.Stage)
+				}
+			}
+		}
+		if tc.name == "stream" || tc.name == "fixed" {
+			if op.stream.Load().profile == nil || counts["transfer_headers"] != 1 || counts["transfer_body"] != 1 {
+				t.Errorf("%s missing profile: %+v %v", tc.name, op.stream.Load(), counts)
+			}
 		}
 		for _, stage := range []string{
 			"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets",
 			"transfer_setup", "transfer_first_block", "transfer_remaining", "mp3_overlap", "mp3_encode",
-			"cover_convert", "mp3_finish", "audio_extract", "audio_tags", "cover_embed",
+			"cover_convert", "mp3_finish", "audio_extract", "audio_tags", "cover_embed", "tags_cover", "cover_async",
 		} {
 			want := tc.enabled
 			switch stage {
@@ -145,6 +220,16 @@ exec "$REAL_FFMPEG" "$@"
 				want = !tc.enabled && tc.quality == "best"
 			case "extract_selection", "extract_assets", "transfer_setup", "transfer_first_block", "transfer_remaining":
 				want = true
+			case "cover_async":
+				want = tc.name == "webp"
+			case "cover_convert":
+				want = tc.enabled && variant != "webp"
+			case "tags_cover":
+				want = tc.enabled && tc.name != "mux_error" && variant != "chapters" && variant != "none"
+			case "audio_tags", "cover_embed":
+				want = tc.enabled && (tc.name == "mux_error" || variant == "chapters" || variant == "none")
+			case "audio_extract":
+				want = tc.enabled && !tc.overlap
 			case "mp3_overlap", "mp3_encode":
 				want = tc.overlap
 			}
@@ -152,12 +237,26 @@ exec "$REAL_FFMPEG" "$@"
 				t.Errorf("%s: unexpected %s count in %v", tc.name, stage, counts)
 			}
 		}
+		if tc.name == "webp_retry" {
+			if _, err := os.Stat(marker + ".retry"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		file := results[0].FilePath
 		if matches, _ := filepath.Glob(filepath.Join(filepath.Dir(file), "*.encoding.part")); len(matches) > 0 {
 			t.Fatal(matches)
 		}
-		summary := run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name:format=duration:format_tags=title,artist", "-of", "json", file)
-		for _, want := range []string{"mp3", "mjpeg", "Local fixture", "Testing"} {
+		summary := run("ffprobe", "-v", "error", "-show_entries", "stream=codec_name:stream_tags=title,comment:format=duration:format_tags=title,artist,album,track,date,comment,description:chapter=start_time,end_time:chapter_tags=title", "-of", "json", file)
+		wants := []string{"mp3", "Local fixture", "Testing", "Demo", "Metadata test"}
+		streams := []string{"a"}
+		if variant != "none" {
+			wants = append(wants, "mjpeg", "Cover (front)")
+			streams = append(streams, "v")
+		}
+		if variant == "chapters" {
+			wants = append(wants, "Intro", "Outro")
+		}
+		for _, want := range wants {
 			if !strings.Contains(summary, want) {
 				t.Fatalf("%s: %s", tc.name, summary)
 			}
@@ -168,13 +267,44 @@ exec "$REAL_FFMPEG" "$@"
 			}
 			continue
 		}
-		for _, stream := range []string{"a", "v"} {
+		for _, stream := range streams {
 			summary += run("ffmpeg", "-nostdin", "-v", "error", "-i", file, "-map", fmt.Sprintf("0:%s:0", stream), "-c", "copy", "-f", "hash", "-")
 		}
-		if reference == "" {
-			reference = summary
-		} else if summary != reference {
-			t.Fatalf("%s: %s != %s", tc.name, summary, reference)
+		if reference[variant] == "" {
+			reference[variant] = summary
+		} else if summary != reference[variant] {
+			t.Fatalf("%s: %s != %s", tc.name, summary, reference[variant])
 		}
+	}
+}
+
+func TestSeparateDecoderAdmission(t *testing.T) {
+	a := newApp(t.Context(), nil, nil)
+	if a.canSplitMP3() {
+		t.Fatal("no admission")
+	}
+	_, done, err := a.downloads.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if !a.canSplitMP3() {
+		t.Fatal("idle second CPU")
+	}
+	_, release, err := a.archives.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.canSplitMP3() {
+		t.Fatal("archive in progress")
+	}
+	release()
+	_, other, err := a.downloads.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other()
+	if a.canSplitMP3() {
+		t.Fatal("concurrent downloads")
 	}
 }
