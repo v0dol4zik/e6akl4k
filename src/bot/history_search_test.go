@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -111,5 +112,41 @@ func TestPrivateHistorySearch(t *testing.T) {
 				t.Fatalf("full search: %#v", last)
 			}
 		})
+	}
+}
+
+func TestPrivateHistorySearchBusyDatabase(t *testing.T) {
+	h := newBatchHarness(t)
+	a := h.app
+	const user = 103
+	if err := a.store.setUserPreference(t.Context(), user, "mp3", "320"); err != nil {
+		t.Fatal(err)
+	}
+	// The only connection stays occupied until the optional lookup returns.
+	// Do not turn a timed-out preference read into a cached 'ask every time'.
+	conn, err := a.store.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancel()
+	done := make(chan []inlineCandidate, 1)
+	go func() { done <- a.historyCandidates(ctx, user, "Song") }()
+	select {
+	case got := <-done:
+		if len(got) != 0 {
+			t.Fatal("unexpected history hit")
+		}
+	case <-time.After(time.Second):
+		conn.Close()
+		<-done
+		t.Fatal("history lookup blocked on preference read past its deadline")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if format, quality, ok := a.getPreference(user); !ok || format != "mp3" || quality != "320" {
+		t.Fatal("lost saved preference after lookup timeout")
 	}
 }

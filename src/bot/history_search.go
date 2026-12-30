@@ -26,7 +26,6 @@ func exactHistoryTitle(query, artist, title string) bool {
 // Only the latest 50 rows for the sender are visited using the (user_id,id)
 // index. Close the rows before asking SQLite for the few matching audio keys.
 func (a *app) historyCandidates(ctx context.Context, userID int64, query string) []inlineCandidate {
-	format, quality, pref := a.getPreference(userID)
 	rows, err := a.store.db.QueryContext(ctx, `SELECT status,cache_key,title,artist FROM download_history
  WHERE user_id=? ORDER BY id DESC LIMIT 50`, userID)
 	if err != nil {
@@ -43,7 +42,13 @@ func (a *app) historyCandidates(ctx context.Context, userID int64, query string)
 			keys = append(keys, key)
 		}
 	}
-	if rows.Close() != nil || rows.Err() != nil {
+	if rows.Close() != nil || rows.Err() != nil || len(keys) == 0 {
+		return nil
+	}
+	// This optional shortcut must not outlive its lookup budget while waiting
+	// for SQLite. Do not populate the normal preference cache on a timeout.
+	format, quality, pref := a.store.userPreference(ctx, userID)
+	if ctx.Err() != nil {
 		return nil
 	}
 	var out []inlineCandidate
