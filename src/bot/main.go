@@ -721,6 +721,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	stopProgress := func() {
 		if status != nil && reporter.close() == nil {
 			status = nil
+			// A late progress edit can still overwrite the callback message.
+			callback = nil
 		}
 	}
 	defer stopProgress()
