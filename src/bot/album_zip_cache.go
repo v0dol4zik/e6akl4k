@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,6 +31,39 @@ type albumZIPDocument struct {
 	expires time.Time
 }
 
+var youtubeMusicAlbumID = regexp.MustCompile(`^OLAK5uy_[A-Za-z0-9_-]{33}$`)
+
+func albumZIPListID(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() {
+		return ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com", "youtu.be":
+	default:
+		return ""
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(query["list"]) != 1 {
+		return ""
+	}
+	return query["list"][0]
+}
+
+// YouTube Music can label a generated album's container as unlisted even
+// when all tracks are public. Never infer that exception from the URL alone.
+func reusableZIPPlaylist(rawURL string, info *mediaInfo) bool {
+	switch info.Availability {
+	case "", "public":
+		return true
+	case "unlisted":
+		return info.Type == "playlist" && info.Extractor == "youtube:tab" &&
+			youtubeMusicAlbumID.MatchString(info.ID) && info.ID == albumZIPListID(rawURL)
+	default:
+		return false
+	}
+}
+
 // The caller has already checked the callback owner, range and file limits.
 // A fresh snapshot is required; receipts deserialized after a restart do not
 // carry the transient eligibility flag. Repetitions and order are significant.
@@ -42,17 +76,8 @@ func (a *app) albumKey(ctx context.Context, p pendingURL, format, quality string
 	if n <= playlistZIPThreshold || n > playlistZIPBatchSize(format, quality) || !hasPlaylistSnapshot(p.Preview, start, start+n-1) {
 		return albumZIPKey{}, false
 	}
-	u, err := url.Parse(p.URL)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Host != u.Hostname() {
-		return albumZIPKey{}, false
-	}
-	switch strings.ToLower(u.Hostname()) {
-	case "youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com", "youtu.be":
-	default:
-		return albumZIPKey{}, false
-	}
-	list := u.Query()["list"]
-	if len(list) != 1 || list[0] == "" {
+	listID := albumZIPListID(p.URL)
+	if listID == "" {
 		return albumZIPKey{}, false
 	}
 	tracks := p.Preview.PlaylistSnapshot[start-1 : start-1+n]
@@ -62,7 +87,7 @@ func (a *app) albumKey(ctx context.Context, p pendingURL, format, quality string
 		}
 	}
 	// Structured encoding avoids ambiguous separators in titles and artists.
-	data, err := json.Marshal([]any{list[0], start, format, quality, tracks})
+	data, err := json.Marshal([]any{listID, start, format, quality, tracks})
 	return albumZIPKey{p.UserID, sha256.Sum256(data)}, err == nil
 }
 
