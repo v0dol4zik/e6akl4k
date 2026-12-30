@@ -172,28 +172,30 @@ func TestDiskReviewConversionOverlap(t *testing.T) {
 	const available = 184 << 10
 	a := diskReviewApp(t, bin, available)
 	logPath := filepath.Join(fixture, "overlap")
-	// Expose the pressure once the wrapper has recorded both files. The
-	// boundary check must catch it even if a timer tick didn't see both.
-	a.disk.free = func() (int64, error) {
-		if _, err := os.Stat(logPath); os.IsNotExist(err) {
-			return reviewDiskFloor + available, nil
-		}
-		used, err := diskReviewLiveAudio(a.downloader.downloadDir)
-		return reviewDiskFloor + available - used, err
-	}
+	// The monitor checks allocated blocks as well as simulated free space.
+	// Stage FFmpeg output outside the monitored session so an early tick cannot
+	// kill the wrapper before it records the sizes. Publish the MP3 while the
+	// input is still live; either the monitor or the command boundary must stop it.
+	simulateMediaSpace(a, available)
 	a.downloader.ffmpegBin = filepath.Join(fixture, "ffmpeg")
 	script := fmt.Sprintf(`#!/bin/sh
 set -eu
-%q "$@"
-input=''; prev=''
-for arg do
-  if [ "$prev" = -i ]; then input="$arg"; fi
-  prev="$arg"
-done
 log=%q
-printf '%%s %%s\n' "$(wc -c < "$input")" "$(wc -c < "$prev")" > "$log.part"
-mv "$log.part" "$log"
-`, ffmpeg, logPath)
+input=''; prev=''
+# Move the last argument (output path) to the front, preserving the rest.
+remaining=$#
+while [ "$remaining" -gt 1 ]; do
+  if [ "$prev" = -i ]; then input="$1"; fi
+  prev="$1"
+  shift
+  set -- "$@" "$prev"
+  remaining=$((remaining - 1))
+done
+out="$1"; shift
+%q "$@" "$log.mp3"
+printf '%%s %%s\n' "$(wc -c < "$input")" "$(wc -c < "$log.mp3")" > "$log"
+mv "$log.mp3" "$out"
+`, logPath, ffmpeg)
 	if err := os.WriteFile(a.downloader.ffmpegBin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
