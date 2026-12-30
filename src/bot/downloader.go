@@ -839,6 +839,8 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		name, payload, processor := "mp3_bitrate.py", extractors.MP3Bitrate, "MusicBotMP3Bitrate:bitrate="+quality
 		if streamMP3 {
 			name, payload, processor = "mp3_stream.py", extractors.MP3Stream, "MusicBotMP3Stream"
+		} else if singleYouTube {
+			processor += ";timing=1"
 		}
 		dir, err := os.MkdirTemp(d.downloadDir, ".mp3-processor-*")
 		if err != nil {
@@ -892,7 +894,10 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			}
 		}
 		if singleYouTube {
-			args = append(args, "--print", diskEstimateTemplate, "--print", streamInfoTemplate, "--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
+			args = append(args,
+				"--print", extractMetadataTemplate, "--print", "video:"+mediaEventPrefix+"selected",
+				"--print", diskEstimateTemplate, "--print", streamInfoTemplate,
+				"--no-playlist", "--match-filter", "!is_live & duration <= "+strconv.Itoa(d.maxDurationFor(format, quality)))
 		}
 		if playlist {
 			positions := make([]string, len(items))

@@ -23,6 +23,7 @@ type downloadEvents struct {
 	preparedAt, transferAt, postAt time.Time
 	size, transferred              int64
 	line                           []byte
+	preparation                    *extractTiming
 	timing                         transferTiming
 }
 
@@ -62,6 +63,10 @@ func newDownloadEvents(ctx context.Context, args []string) *downloadEvents {
 	e := &downloadEvents{ctx: ctx, preparedAt: time.Now()}
 	for i := 0; i+1 < len(args); i++ {
 		switch args[i] {
+		case "--print":
+			if args[i+1] == extractMetadataTemplate {
+				e.preparation = &extractTiming{}
+			}
 		case "--":
 			e.source = sourceHost(args[i+1])
 		case "--audio-format":
@@ -104,11 +109,17 @@ func (e *downloadEvents) event(line string) {
 	switch {
 	case strings.HasPrefix(event, "space:"):
 		e.refineDiskEstimate(strings.TrimPrefix(event, "space:"))
+	case e.preparation != nil && (event == "ready" || event == "metadata" || event == "selected"):
+		e.preparation.mark(event, time.Now())
 	case event == "transfer":
 		e.timing = transferTiming{}
-		e.stage("source_extract", e.preparedAt, 0, true)
-		e.preparedAt = time.Time{}
 		e.transferAt = time.Now()
+		if !e.preparedAt.IsZero() {
+			e.elapsed("source_extract", e.transferAt.Sub(e.preparedAt), 0)
+			e.extractDetails()
+		}
+		e.preparation = nil
+		e.preparedAt = time.Time{}
 	case strings.HasPrefix(event, "stream:") && !e.transferAt.IsZero():
 		e.timing.readStream(strings.TrimPrefix(event, "stream:"))
 	case strings.HasPrefix(event, "downloading:"):

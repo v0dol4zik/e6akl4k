@@ -94,10 +94,12 @@ exec "$REAL_FFMPEG" "$@"
 	}
 	var reference string
 	for _, tc := range []struct {
-		name             string
+		name, quality    string
 		enabled, overlap bool
 	}{
-		{"serial", false, false}, {"stream", true, true}, {"broken_pipe", true, false}, {"truncated", true, false},
+		{"serial", "best", false, false}, {"stream", "best", true, true},
+		{"broken_pipe", "best", true, false}, {"truncated", "best", true, false},
+		{"fixed", "128", false, false},
 	} {
 		dir := t.TempDir()
 		marker := filepath.Join(dir, "started")
@@ -106,11 +108,11 @@ exec "$REAL_FFMPEG" "$@"
 		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled}
 		preview := mediaPreview{URL: raw, SourceID: id, direct: true, TrackCount: 1, DurationSeconds: 4}
 		op := newMediaOperation("single")
-		op.configure(pendingURL{Preview: preview}, "mp3", "best")
+		op.configure(pendingURL{Preview: preview}, "mp3", tc.quality)
 		ctx, cancel := context.WithTimeout(withMediaOperation(t.Context(), op), 30*time.Second)
 		recorder := &mediaMetricsRecorder{samples: make(chan mediaStageSample, 32)}
 		previous := activeMediaRecorder.Swap(recorder)
-		results, err := d.downloadRangeWithPreview(ctx, raw, "mp3", "best", 0, 0, preview, nil)
+		results, err := d.downloadRangeWithPreview(ctx, raw, "mp3", tc.quality, 0, 0, preview, nil)
 		activeMediaRecorder.Store(previous)
 		cancel()
 		if err != nil || len(results) != 1 || results[0].FilePath == "" {
@@ -130,10 +132,18 @@ exec "$REAL_FFMPEG" "$@"
 		for len(recorder.samples) > 0 {
 			counts[(<-recorder.samples).Stage]++
 		}
-		for _, stage := range []string{"transfer_setup", "transfer_first_block", "transfer_remaining", "mp3_overlap", "mp3_encode", "cover_convert", "mp3_finish", "audio_extract", "audio_tags", "cover_embed"} {
+		for _, stage := range []string{
+			"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets",
+			"transfer_setup", "transfer_first_block", "transfer_remaining", "mp3_overlap", "mp3_encode",
+			"cover_convert", "mp3_finish", "audio_extract", "audio_tags", "cover_embed",
+		} {
 			want := tc.enabled
 			switch stage {
-			case "transfer_setup", "transfer_first_block", "transfer_remaining":
+			case "extract_startup", "extract_metadata":
+				want = tc.enabled || tc.quality != "best"
+			case "extract_to_metadata":
+				want = !tc.enabled && tc.quality == "best"
+			case "extract_selection", "extract_assets", "transfer_setup", "transfer_first_block", "transfer_remaining":
 				want = true
 			case "mp3_overlap", "mp3_encode":
 				want = tc.overlap
@@ -151,6 +161,12 @@ exec "$REAL_FFMPEG" "$@"
 			if !strings.Contains(summary, want) {
 				t.Fatalf("%s: %s", tc.name, summary)
 			}
+		}
+		if tc.quality != "best" {
+			if rate := run("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=bit_rate", "-of", "csv=p=0", file); strings.TrimSpace(rate) != "128000" {
+				t.Fatalf("%s: unexpected bitrate %s", tc.name, rate)
+			}
+			continue
 		}
 		for _, stream := range []string{"a", "v"} {
 			summary += run("ffmpeg", "-nostdin", "-v", "error", "-i", file, "-map", fmt.Sprintf("0:%s:0", stream), "-c", "copy", "-f", "hash", "-")

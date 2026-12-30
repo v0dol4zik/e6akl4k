@@ -26,6 +26,8 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         downloader.add_postprocessor_hook(self._postprocess)
         downloader.add_progress_hook(self._progress)
         downloader.add_close_hook(self._discard)
+        # Single YouTube downloads only. Construction precedes extraction.
+        downloader.to_stdout('__MUSICBOT_EVENT__/ready')
 
     # yt-dlp runs ThumbnailsConvertor in before_dl, not after transfer.
     # Stick to a closed set of names. Never print the hook's info_dict.
