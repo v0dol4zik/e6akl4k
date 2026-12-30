@@ -41,11 +41,28 @@ func TestStreamMP3Best(t *testing.T) {
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", cover)
 	webp := filepath.Join(root, "cover.webp")
 	run("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64", "-frames:v", "1", webp)
+	data, err := os.ReadFile(media)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var requests atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/noise.webm":
 			requests.Add(1)
+			if delay := r.URL.Query().Get("pause"); delay != "" {
+				if delay == "headers" {
+					time.Sleep(220 * time.Millisecond)
+				}
+				w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+				w.WriteHeader(http.StatusOK)
+				w.(http.Flusher).Flush()
+				if delay == "body" {
+					time.Sleep(220 * time.Millisecond)
+				}
+				_, _ = w.Write(data)
+				return
+			}
 			http.ServeFile(w, r, media)
 		case "/cover.webp":
 			http.ServeFile(w, r, webp)
@@ -75,7 +92,10 @@ if [[ "$SCENARIO" == webp* ]]; then
   sed "s/COUNTDOWN/$(($(date +%s)+2))/" "$FIXTURE" >"$FIXTURE.tmp"
   FIXTURE="$FIXTURE.tmp"
 fi
-exec "$REAL_YT_DLP" "${@:1:$#-2}" --proxy '' --load-info-json "$FIXTURE"
+# The loopback transfer itself can take just 3 ms. Give Go time to
+# consume before_dl before the independent progress.elapsed clock starts.
+# A later available_at still governs the two WebP countdown cases.
+exec "$REAL_YT_DLP" "${@:1:$#-2}" --sleep-interval 0.1 --proxy '' --load-info-json "$FIXTURE"
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +133,13 @@ exec "$REAL_FFMPEG" "$@"
 		{"serial_none", "best", false, false}, {"none", "best", true, true},
 	} {
 		variant := "jpeg"
+		base["url"] = srv.URL + "/noise.webm"
+		if tc.name == "stream" {
+			base["url"] = srv.URL + "/noise.webm?pause=headers"
+		}
+		if tc.name == "fixed" {
+			base["url"] = srv.URL + "/noise.webm?pause=body"
+		}
 		base["thumbnail"] = srv.URL + "/cover.jpg"
 		delete(base, "available_at")
 		delete(base, "chapters")
@@ -166,7 +193,19 @@ exec "$REAL_FFMPEG" "$@"
 		}
 		counts := map[string]int{}
 		for len(recorder.samples) > 0 {
-			counts[(<-recorder.samples).Stage]++
+			sample := <-recorder.samples
+			counts[sample.Stage]++
+			if (tc.name == "stream" || tc.name == "fixed") && (sample.Stage == "transfer_headers" || sample.Stage == "transfer_body") {
+				t.Logf("%s: %s %dms", tc.name, sample.Stage, sample.ElapsedMS)
+				if (tc.name == "stream") == (sample.Stage == "transfer_headers") && sample.ElapsedMS < 200 {
+					t.Errorf("%s missed delay in %s", tc.name, sample.Stage)
+				}
+			}
+		}
+		if tc.name == "stream" || tc.name == "fixed" {
+			if op.stream.Load().profile == nil || counts["transfer_headers"] != 1 || counts["transfer_body"] != 1 {
+				t.Errorf("%s missing profile: %+v %v", tc.name, op.stream.Load(), counts)
+			}
 		}
 		for _, stage := range []string{
 			"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets",

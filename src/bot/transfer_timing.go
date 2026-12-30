@@ -18,6 +18,8 @@ const extractMetadataTemplate = "pre_process:" + mediaEventPrefix + "metadata"
 type extractTiming struct {
 	ready, metadata, selected time.Time
 	invalid                   bool
+	profileSeen               bool
+	profile                   *youtubeProfile
 }
 
 func (t *extractTiming) mark(event string, now time.Time) {
@@ -45,6 +47,18 @@ func (e *downloadEvents) extractDetails() {
 	} else {
 		e.elapsed("extract_startup", t.ready.Sub(e.preparedAt), 0)
 		e.elapsed("extract_metadata", t.metadata.Sub(t.ready), 0)
+		e.timing.props.profile = t.profile
+		if p := t.profile; p != nil {
+			if p.requests > 0 {
+				e.elapsed("extract_http_open", p.http, 0)
+			}
+			if p.deno > 0 {
+				e.elapsed("extract_deno", p.deno, 0)
+			}
+			if p.pot > 0 {
+				e.elapsed("extract_pot", p.pot, 0)
+			}
+		}
 	}
 	e.elapsed("extract_selection", t.selected.Sub(t.metadata), 0)
 	e.elapsed("extract_assets", e.transferAt.Sub(t.selected), 0)
@@ -54,6 +68,7 @@ type streamProperties struct {
 	seconds int
 	codec   string
 	split   bool
+	profile *youtubeProfile
 }
 
 type transferTiming struct {
@@ -63,6 +78,8 @@ type transferTiming struct {
 	cover              time.Duration
 	first              time.Duration
 	firstSeen, firstOK bool
+	blockSeen, blockOK bool
+	headers, body      time.Duration
 }
 
 func (t *transferTiming) readStream(data string) {
@@ -116,6 +133,12 @@ func (e *downloadEvents) transferDetails(wall time.Duration, raw string) {
 	}
 	if t.firstOK && t.first <= total {
 		e.elapsed("transfer_first_block", t.first, 0)
+		// Hook clocks differ by progress formatting and two truncated ms.
+		// Suppress a mismatch rather than invent a network measurement.
+		if t.blockOK && t.headers <= t.first && (t.headers+t.body-t.first).Abs() <= 25*time.Millisecond {
+			e.elapsed("transfer_headers", t.headers, 0)
+			e.elapsed("transfer_body", min(t.body, t.first-t.headers), 0)
+		}
 		e.elapsed("transfer_remaining", total-t.first, 0)
 	}
 }

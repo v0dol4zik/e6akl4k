@@ -75,6 +75,10 @@ func TestInvalidTransferDetailsDoNotBreakParentStages(t *testing.T) {
 			t.Fatalf("missing %s", name)
 		}
 	}
+	// A delayed before_dl marker can make the measured wall time shorter
+	// than progress.elapsed. Do not invent a negative preparation interval.
+	e.timing = transferTiming{single: true, firstOK: true, first: time.Millisecond, blockOK: true, body: time.Millisecond}
+	e.transferDetails(4*time.Millisecond, "0.006")
 	if len(r.samples) > 0 {
 		t.Fatalf("invalid event leaked: %+v", <-r.samples)
 	}
@@ -95,6 +99,7 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 	e.preparedAt = time.Now().Add(-1200 * time.Millisecond)
 	e.preparation.mark("ready", e.preparedAt.Add(350*time.Millisecond))
 	e.preparation.mark("metadata", e.preparedAt.Add(900*time.Millisecond))
+	e.event(mediaEventPrefix + "profile:3:1:250:2:1:100:38")
 	e.preparation.mark("selected", e.preparedAt.Add(920*time.Millisecond))
 	emit := func(event string) { e.event(mediaEventPrefix + event) }
 	emit("transfer")
@@ -102,6 +107,7 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 	emit("space:360:NA")
 	emit(fmt.Sprintf(`stream:%d:"opus"`, e.transferAt.Unix()+4))
 	emit("downloading:1024:0.270")
+	emit("block:200:69")
 	emit("finished:4194304:0.340")
 	emit("mp3_overlap:70")
 	emit("pp:mp3_encode:6000")
@@ -127,8 +133,8 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 		return report[0].text
 	}
 	for lang, want := range map[string][]string{
-		"en": {"yt-dlp startup · 350ms", "source metadata · 550ms", "format selection · 20ms", "file and cover preparation", "search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
-		"ru": {"запуск yt-dlp · 350ms", "получение данных источника · 550ms", "выбор формата · 20ms", "подготовка файлов и обложки", "попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
+		"en": {"time to HTTP headers · 250ms · 3 (same URL: 1)", "Deno · 100ms", "PO Token · 38ms", "yt-dlp cache values · 1/2", "headers to first block · 69ms", "yt-dlp startup · 350ms", "source metadata · 550ms", "format selection · 20ms", "file and cover preparation", "search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
+		"ru": {"до заголовков HTTP · 250ms · 3 (повтор URL: 1)", "от заголовков до блока · 69ms", "запуск yt-dlp · 350ms", "получение данных источника · 550ms", "выбор формата · 20ms", "подготовка файлов и обложки", "попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
 	} {
 		text := show(lang)
 		for _, token := range want {
@@ -158,7 +164,8 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 }
 
 func TestSearchAttemptsIncludeCookieRetryAndRelaxation(t *testing.T) {
-	d, calls := searchFixture(t, `case "$*" in *--cookies*) echo 'HTTP Error 403: Forbidden' >&2; exit 1;; esac
+	d, calls := searchFixture(t, `echo "__MUSICBOT_EVENT__/profile:1:0:25:0:0:0:0" >&2
+case "$*" in *--cookies*) echo 'HTTP Error 403: Forbidden' >&2; exit 1;; esac
 case "$target" in *extra) echo '{"entries":[]}'; exit 0;; esac`)
 	d.cookiesFile = filepath.Join(d.downloadDir, "cookies.txt")
 	if err := os.WriteFile(d.cookiesFile, []byte("# Netscape HTTP Cookie File\n"), 0600); err != nil {
@@ -169,6 +176,9 @@ case "$target" in *extra) echo '{"entries":[]}'; exit 0;; esac`)
 		op := newMediaOperation("single")
 		if _, err := a.runRankedLookup(withMediaOperation(t.Context(), op), "Artist Track extra", 0); err != nil {
 			t.Fatal(err)
+		}
+		if op.searchProfile.Load() != nil {
+			t.Fatal("cache hit or retry inherited a partial profile")
 		}
 		if got := op.branch().searchAttempts.Load(); got != want || calls() != 4 {
 			t.Fatalf("got %d attempts, %d calls, want %d attempts", got, calls(), want)

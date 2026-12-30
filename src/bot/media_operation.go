@@ -20,6 +20,7 @@ type mediaOperation struct {
 	choice         time.Duration
 	first          atomic.Bool
 	searchAttempts atomic.Int64
+	searchProfile  atomic.Pointer[youtubeProfile]
 	stream         atomic.Pointer[streamProperties]
 }
 
@@ -28,6 +29,7 @@ type mediaOperation struct {
 type lastMediaTrace struct {
 	id             string
 	searchAttempts int64
+	searchProfile  *youtubeProfile
 	stream         *streamProperties
 }
 
@@ -70,6 +72,7 @@ func (t updateTiming) recordDispatch(op *mediaOperation) {
 func (op *mediaOperation) branch() *mediaOperation {
 	next := &mediaOperation{id: op.id, mode: op.mode, entry: op.entry, started: op.started, choice: op.choice, readyAt: op.readyAt, selectedAt: op.selectedAt}
 	next.searchAttempts.Store(op.searchAttempts.Load())
+	next.searchProfile.Store(op.searchProfile.Load())
 	return next
 }
 
@@ -150,7 +153,7 @@ func (a *app) finishMedia(ctx context.Context, userID int64, source string, ok b
 	logMediaElapsed(ctx, "request_processing", source, max(0, elapsed-op.choice), 0, ok)
 	// Only the in-memory pointer for /perf last links the random ID to the requester.
 	a.mu.Lock()
-	a.lastTrace.set(userID, lastMediaTrace{id: op.id, searchAttempts: op.searchAttempts.Load(), stream: op.stream.Load()})
+	a.lastTrace.set(userID, lastMediaTrace{id: op.id, searchAttempts: op.searchAttempts.Load(), searchProfile: op.searchProfile.Load(), stream: op.stream.Load()})
 	a.mu.Unlock()
 }
 

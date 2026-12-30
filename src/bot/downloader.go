@@ -174,6 +174,15 @@ func hasLetterOrDigit(text string) bool {
 
 func (d *downloader) youtubeSearch(ctx context.Context, query string) ([]searchVideo, error) {
 	args := append(d.commonArgs(), "--flat-playlist", "--dump-single-json", "--simulate", "--playlist-end", strconv.Itoa(inlineResultLimit), "--", "ytsearch"+strconv.Itoa(inlineResultLimit)+":"+query)
+	// Profiling is advisory: a failed setup must not block a search.
+	if ctx.Value(searchAttemptsKey{}) != nil && d.downloadDir != "" {
+		if dir, err := os.MkdirTemp(d.downloadDir, ".search-profile-*"); err == nil {
+			defer os.RemoveAll(dir)
+			if extra, err := profileArgs(dir, true); err == nil {
+				args = argsBeforeSeparator(args, extra...)
+			}
+		}
+	}
 	stdout, stderr, err := d.run(ctx, args...)
 	if err != nil {
 		return nil, fmt.Errorf("%s", humanizeError(firstNonEmpty(stderr, errorText(err))))
@@ -859,7 +868,13 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			return "", err
 		}
 		// One plugin directory per invocation, including any route retries.
-		postprocessorArgs = []string{"--plugin-dirs", dir, "--use-postprocessor", processor}
+		postprocessorArgs = []string{"--plugin-dirs", dir}
+		if singleYouTube {
+			if extra, err := profileArgs(dir, false); err == nil {
+				postprocessorArgs = append(postprocessorArgs, extra...)
+			}
+		}
+		postprocessorArgs = append(postprocessorArgs, "--use-postprocessor", processor)
 	}
 	template := "after_move:%(.{id,title,track,artist,uploader,channel,duration,duration_string,filepath,ext,playlist_index,extractor,extractor_key,webpage_url})j"
 	// argsFor downloads the given playlist items and logs each start to progressFile.
@@ -1397,8 +1412,9 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 		cmd.Stdout = &stdout
 	}
 	cmd.Stderr = stderr
-	if attempts, _ := ctx.Value(searchAttemptsKey{}).(*int64); attempts != nil {
-		(*attempts)++
+	search, _ := ctx.Value(searchAttemptsKey{}).(*searchResult)
+	if search != nil {
+		search.attempts++
 	}
 	err := runMediaCommand(ctx, cmd)
 	if errors.Is(err, errGroupUnresolved) {
@@ -1410,7 +1426,11 @@ func (d *downloader) runOnceLogged(ctx context.Context, args []string, logFailur
 	if diskErr := diskCommandError(ctx, err, stderr.String()); diskErr != nil {
 		return nil, "", diskErr
 	}
-	message, err := vkProcessError(args, stderr.String(), err)
+	diagnostic := stderr.String()
+	if search != nil {
+		diagnostic, search.profile = splitSearchProfile(diagnostic)
+	}
+	message, err := vkProcessError(args, diagnostic, err)
 	if err != nil && logFailure && !errors.Is(err, vkVideoLogin) {
 		log.Printf("yt-dlp завершился с ошибкой: %v: %s", err, redactTraceText(firstLine(message)))
 	}

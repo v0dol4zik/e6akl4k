@@ -23,3 +23,6 @@ var Shazam string
 
 //go:embed metadata/edit.py
 var EditTags string
+
+//go:embed mp3/youtube_profile.py
+var YouTubeProfile []byte
