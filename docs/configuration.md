@@ -300,10 +300,14 @@ disabled and a 10-second socket timeout. Only an unreachable route selects
 IPv4 for that attempt. Reconnects require at least five seconds remaining
 when the request has a deadline. The bot retries only missing positions.
 
-When both anonymous clients return a media download 403 and both a PO
-provider and YouTube cookies are configured, the bot makes one final attempt
-using an isolated copy of the session. This uses the configured account for
-those requests. Explicit sign-in requests still use the existing cookie path.
+When both anonymous clients return a media download 403, the bot can make
+one final attempt using an isolated copy of the configured session. This
+requires a PO provider, YouTube cookies and enough time left to retry.
+The same rule applies if YouTube first explicitly asks the client to sign in
+to confirm it is not a bot and the second client gets a media 403 for the
+same video. This mixed case is limited to single-video jobs (including
+individual playlist workers), not multi-item yt-dlp runs. Explicit sign-in
+requests on the last anonymous attempt still use the existing cookie path.
 Retry stages include elapsed time and actual success.
 
 YouTube answers media requests without a proof-of-origin (PO) token with `403` for more and more clients, and which clients still work without one changes from hour to hour (see [deployment](deployment.md#http-error-403-forbidden-with-valid-cookies)). `docker-compose.yml` has an optional `bgutil-pot` service, the [bgutil PO token server](https://github.com/Brainicism/bgutil-ytdlp-pot-provider), which listens on port 4416 of the project network only. The bot image ships the matching `yt-dlp` plugin in `/opt/yt-dlp-plugins`, outside the default plugin folders, so it loads only when the provider is set:

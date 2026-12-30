@@ -514,6 +514,42 @@ func TestYouTubeDownloadOrder(t *testing.T) {
 		{"sign in uses cookies", []string{"anonymous any 1 " + signIn}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply", "cookies 1 mweb"}, false, false, false, ""},
 		{"sign in without cookies", []string{"anonymous any 1 " + signIn}, false, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 tv_simply"}, true, false, false, ""},
 		{"anonymous 403 retried", []string{"anonymous 1 1 " + forbidden}, true, "https://www.youtube.com/watch?v=abc", []int{1}, []string{"anonymous 1 tv_simply", "anonymous 1 default"}, false, false, true, ""},
+		{
+			"sign in then media 403 with PO",
+			[]string{"anonymous 1 1 " + botCheck, "anonymous 2 1 " + forbidden},
+			true, "https://youtu.be/abc", []int{1},
+			[]string{"anonymous 1 default", "anonymous 1 tv_simply", "cookies 1 mweb"}, false, false, false, "default",
+		},
+		{
+			"sign in then media 403 without provider",
+			[]string{"anonymous 1 1 " + botCheck, "anonymous 2 1 " + forbidden},
+			true, "https://youtu.be/abc", []int{1},
+			[]string{"anonymous 1 default", "anonymous 1 tv_simply"}, true, false, false, "default",
+		},
+		{
+			"sign in then media 403 but no cookies with PO",
+			[]string{"anonymous 1 1 " + botCheck, "anonymous 2 1 " + forbidden},
+			false, "https://youtu.be/abc", []int{1},
+			[]string{"anonymous 1 default", "anonymous 1 tv_simply"}, true, false, false, "default",
+		},
+		{
+			"sign in then API 403 with PO",
+			[]string{"anonymous 1 1 " + botCheck, "anonymous 2 1 ERROR: [youtube] HTTP Error 403: Forbidden"},
+			true, "https://youtu.be/abc", []int{1},
+			[]string{"anonymous 1 default", "anonymous 1 tv_simply"}, true, false, false, "default",
+		},
+		{
+			"no formats then media 403 with PO",
+			[]string{"anonymous 1 1 " + noFormats, "anonymous 2 1 " + forbidden},
+			true, "https://youtu.be/abc", []int{1},
+			[]string{"anonymous 1 default", "anonymous 1 tv_simply"}, true, false, false, "default",
+		},
+		{
+			"do not transfer sign in across playlist entries with PO",
+			[]string{"anonymous 1 1 " + botCheck, "anonymous 1 2 " + noFormats, "anonymous 2 2 " + forbidden},
+			true, "https://www.youtube.com/playlist?list=x", []int{1, 2},
+			[]string{"anonymous 1,2 default", "anonymous 1,2 tv_simply"}, true, false, false, "default",
+		},
 		{"media 403 twice with PO", []string{"anonymous any 1 " + forbidden}, true, "https://www.youtube.com/shorts/0fj0kbyCRjo", []int{1}, []string{"anonymous 1 default", "anonymous 1 tv_simply", "cookies 1 mweb"}, false, false, false, "default"},
 		{"media 403 persistent with PO", []string{"anonymous any 1 " + forbidden, "cookies any 1 " + forbidden}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default", "anonymous 1 tv_simply", "cookies 1 mweb"}, true, false, false, "default"},
 		{"DNS after retries", []string{"anonymous 1 1 ERROR: [Errno -2] Name or service not known. Giving up after 3 retries"}, true, "https://youtu.be/abc", []int{1}, []string{"anonymous 1 default", "anonymous 1 default"}, false, false, false, "default"},
@@ -663,6 +699,20 @@ func TestMissingItems(t *testing.T) {
 	}
 	if got := missingItems(manifest, []int{4, 6, 9, 11}, true); !reflect.DeepEqual(got, []int{6, 11}) {
 		t.Fatalf("playlist: missing=%v", got)
+	}
+}
+
+func TestYouTubeLoginChallenge(t *testing.T) {
+	for message, want := range map[string]bool{
+		"WARNING: preliminary notice\nERROR: [youtube] abc: Sign in to confirm you’re not a bot.": true,
+		"WARNING: [youtube] abc: Sign in to confirm you’re not a bot.":                            false,
+		"ERROR: [youtube] abc: Sign in to confirm your age.\nWARNING: not a bot":                  false,
+		"ERROR: [youtube] abc: Private video. Use --cookies":                                      false,
+		"ERROR: [other] abc: Sign in to confirm you’re not a bot.":                                false,
+	} {
+		if got := youtubeLoginChallenge(message); got != want {
+			t.Errorf("youtubeLoginChallenge(%q) = %v, want %v", message, got, want)
+		}
 	}
 }
 

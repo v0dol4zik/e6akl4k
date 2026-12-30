@@ -1048,8 +1048,8 @@ func (d *downloader) runWithProgress(ctx context.Context, args []string, manifes
 // signed-in pass pins youtubeCookieClients. Only
 // the items that failed are downloaded again, so a playlist never starts over: once more without
 // cookies and with the other clients after a 403, a bot check, or no audio from the first ones,
-// and then with cookies on an explicit login request or repeated media 403
-// when the operator configured a PO token provider.
+// and then with cookies on an explicit login request. With a PO provider we
+// can also retry a media 403 following another media 403 or a login challenge.
 func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []int, progressFile string) []string, sessionDir, manifest string, selected []int, playlist bool, progress downloadProgress, total int) (string, error) {
 	if !playlist {
 		var stop func()
@@ -1067,7 +1067,9 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 		clients[0], clients[1] = clients[1], clients[0]
 	}
 	_, stderr, err := d.runWithProgressOnce(ctx, argsBeforeSeparator(argsFor(selected, progressFile), youtubeClientArgs(clients[0])...), progressFile, progress, total)
-	firstMedia403 := youtubeMediaForbidden(stderr)
+	// The alternate client overwrites stderr. Only a single-video invocation
+	// can tie an earlier login challenge to the same track as a later 403.
+	allowMediaRetry := youtubeMediaForbidden(stderr) || (!playlist && youtubeLoginChallenge(stderr))
 	for pass, withCookies := range []bool{false, true} {
 		if err == nil || ctx.Err() != nil {
 			break
@@ -1082,7 +1084,8 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 			retry = true
 		}
 		if withCookies {
-			retry = d.cookiesFile != "" && (youtubeSignInRequired(stderr) || (firstMedia403 && youtubeMediaForbidden(stderr) && d.potProviderURL != "" && retryBudget(ctx)))
+			mediaRetry := allowMediaRetry && d.potProviderURL != "" && retryBudget(ctx) && youtubeMediaForbidden(stderr)
+			retry = d.cookiesFile != "" && (youtubeSignInRequired(stderr) || mediaRetry)
 		}
 		if !retry {
 			continue
@@ -1138,6 +1141,18 @@ func (d *downloader) downloadYouTube(ctx context.Context, argsFor func(items []i
 		return errYouTubeStalled.Error(), err
 	}
 	return stderr, err
+}
+
+// Only retain an explicit YouTube sign-in challenge, not cookie suggestions
+// in warnings or access restrictions for a different kind of content.
+func youtubeLoginChallenge(stderr string) bool {
+	for line := range strings.SplitSeq(strings.ToLower(stderr), "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "error: [youtube]") &&
+			strings.Contains(line, "sign in to confirm") && strings.Contains(line, "not a bot") {
+			return true
+		}
+	}
+	return false
 }
 
 func youtubeMediaForbidden(stderr string) bool {
