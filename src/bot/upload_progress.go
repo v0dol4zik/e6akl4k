@@ -101,6 +101,31 @@ func (r *statusReporter) stage(text string) {
 	}
 }
 
+// Do not let a prefetched batch overwrite the previous archive's upload.
+// Count distinct jobs, not playlist indices: completions can be out of order.
+func (r *statusReporter) albumProgress(total int) func() {
+	if r == nil || r.updates == nil {
+		return nil
+	}
+	op := mediaOperationFromContext(r.ctx)
+	if op == nil || op.tracks <= playlistZIPThreshold || op.tracks > playlistZIPBatchSize(op.format, op.quality) {
+		return nil
+	}
+	var mu sync.Mutex
+	var last time.Time
+	completed := 0
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		completed++
+		if completed == total || time.Since(last) < time.Second {
+			return
+		}
+		last = time.Now()
+		r.stage(locale.Text("zip_progress", r.lang, "done", strconv.Itoa(completed), "total", strconv.Itoa(total)))
+	}
+}
+
 func (r *statusReporter) upload(done, total int64) {
 	if r == nil || total <= 0 {
 		return

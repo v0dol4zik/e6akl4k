@@ -82,6 +82,9 @@ func (a *app) downloadSnapshotRange(ctx context.Context, pending pendingURL, for
 	for position := start; position <= end; position++ {
 		track := tracks[position-1]
 		i := position - start
+		if pending.Delivery == "zip" && receiptFrom(ctx).sent(position) {
+			continue // Keep the original position, but don't download an acknowledged part again.
+		}
 		if track.ID == "" {
 			results[i] = downloadResult{Title: track.Title, Error: locale.Text("playlist_track_unavailable", lang)}
 			continue
