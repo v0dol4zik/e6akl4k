@@ -131,7 +131,7 @@ type app struct {
 	langMu       sync.Mutex
 	userLang     fifoCache[int64, languagePreference]
 	userPref     fifoCache[int64, userPreference]
-	lastTrace    fifoCache[int64, string]
+	lastTrace    fifoCache[int64, lastMediaTrace]
 	tagPrompts   fifoCache[int64, tagPrompt]
 	urls         map[string]pendingURL
 	urlOrder     []string

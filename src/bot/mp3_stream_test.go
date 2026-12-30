@@ -105,7 +105,9 @@ exec "$REAL_FFMPEG" "$@"
 		t.Setenv("SCENARIO", tc.name)
 		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled}
 		preview := mediaPreview{URL: raw, SourceID: id, direct: true, TrackCount: 1, DurationSeconds: 4}
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		op := newMediaOperation("single")
+		op.configure(pendingURL{Preview: preview}, "mp3", "best")
+		ctx, cancel := context.WithTimeout(withMediaOperation(t.Context(), op), 30*time.Second)
 		recorder := &mediaMetricsRecorder{samples: make(chan mediaStageSample, 32)}
 		previous := activeMediaRecorder.Swap(recorder)
 		results, err := d.downloadRangeWithPreview(ctx, raw, "mp3", "best", 0, 0, preview, nil)
@@ -121,14 +123,24 @@ exec "$REAL_FFMPEG" "$@"
 		if _, err := os.Stat(marker); (err == nil) != tc.enabled {
 			t.Fatalf("%s: stream attempt=%v", tc.name, err)
 		}
-		var overlaps int
-		for len(recorder.samples) > 0 {
-			if (<-recorder.samples).Stage == "mp3_overlap" {
-				overlaps++
-			}
+		if props := op.stream.Load(); props == nil || props.seconds != 4 || props.codec != "opus" {
+			t.Fatalf("%s: stream properties = %+v", tc.name, props)
 		}
-		if (overlaps == 1) != tc.overlap || overlaps > 1 {
-			t.Fatalf("%s: overlaps=%d", tc.name, overlaps)
+		counts := map[string]int{}
+		for len(recorder.samples) > 0 {
+			counts[(<-recorder.samples).Stage]++
+		}
+		for _, stage := range []string{"transfer_setup", "transfer_first_block", "transfer_remaining", "mp3_overlap", "mp3_encode", "cover_convert", "mp3_finish", "audio_extract", "audio_tags", "cover_embed"} {
+			want := tc.enabled
+			switch stage {
+			case "transfer_setup", "transfer_first_block", "transfer_remaining":
+				want = true
+			case "mp3_overlap", "mp3_encode":
+				want = tc.overlap
+			}
+			if (counts[stage] == 1) != want || counts[stage] > 1 {
+				t.Errorf("%s: unexpected %s count in %v", tc.name, stage, counts)
+			}
 		}
 		file := results[0].FilePath
 		if matches, _ := filepath.Glob(filepath.Join(filepath.Dir(file), "*.encoding.part")); len(matches) > 0 {

@@ -99,7 +99,11 @@ func TestSearchCacheSharesBeforeQueue(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	follower := make(chan string, 1)
-	go func() { _, hint := a.inlineLookup(t.Context(), "Artist Track", ""); follower <- hint }()
+	op := newMediaOperation("inline")
+	go func() {
+		_, hint := a.inlineLookup(withMediaOperation(t.Context(), op), "Artist Track", "")
+		follower <- hint
+	}()
 	flights := &a.searches.flights
 	for {
 		flights.mu.Lock()
@@ -119,8 +123,8 @@ func TestSearchCacheSharesBeforeQueue(t *testing.T) {
 		t.Fatalf("cancel: %v", err)
 	}
 	release()
-	if hint := <-follower; hint != "inline_switch_pm" || calls() != 1 {
-		t.Fatalf("remaining caller: hint=%q calls=%d", hint, calls())
+	if hint := <-follower; hint != "inline_switch_pm" || calls() != 1 || op.searchAttempts.Load() != 1 {
+		t.Fatalf("remaining caller: hint=%q calls=%d attempts=%d", hint, calls(), op.searchAttempts.Load())
 	}
 }
 
@@ -288,7 +292,7 @@ func TestSearchCachePersonalButtonsAndPerf(t *testing.T) {
 		a.setLang(10, lang)
 		a.handleMessage(lastfmCommand(10, "/perf last"))
 		report := h.snapshot()
-		if len(report) != 1 || !strings.Contains(report[0].text, want) || strings.Contains(report[0].text, msg.Text) || strings.Contains(report[0].text, "\nиз кэша\n") || strings.Contains(report[0].text, "cache hit") {
+		if len(report) != 1 || !strings.Contains(report[0].text, want) || !strings.Contains(report[0].text, map[string]string{"ru": "попыток поиска · 0", "en": "search attempts · 0"}[lang]) || strings.Contains(report[0].text, msg.Text) || strings.Contains(report[0].text, "\nиз кэша\n") || strings.Contains(report[0].text, "cache hit") {
 			t.Fatalf("search hit reported as audio hit: %+v", report)
 		}
 	}

@@ -22,8 +22,32 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         self.aborted = False
         self.digest = None
         self.overlap = 0
+        self.pp_start = {}
+        downloader.add_postprocessor_hook(self._postprocess)
         downloader.add_progress_hook(self._progress)
         downloader.add_close_hook(self._discard)
+
+    # yt-dlp runs ThumbnailsConvertor in before_dl, not after transfer.
+    # Stick to a closed set of names. Never print the hook's info_dict.
+    _stages = {
+        'ThumbnailsConvertor': 'cover_convert',
+        'MusicBotMP3Stream': 'mp3_finish',
+        'ExtractAudio': 'audio_extract',
+        'Metadata': 'audio_tags',
+        'EmbedThumbnail': 'cover_embed',
+    }
+
+    def _postprocess(self, event):
+        name = self._stages.get(event.get('postprocessor'))
+        if not name:
+            return
+        if event.get('status') == 'started':
+            self.pp_start[name] = time.monotonic()
+        elif event.get('status') == 'finished':
+            start = self.pp_start.pop(name, None)
+            if start is not None:
+                ms = int((time.monotonic() - start) * 1000)
+                self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:{name}:{ms}')
 
     def _progress(self, event):
         if self.worker is not None:
@@ -82,6 +106,7 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
                             else:
                                 self.done.wait(0.05)
                 if proc.returncode == 0:
+                    self.encode_ms = int((time.monotonic() - self.started) * 1000)
                     self.digest = digest.digest()
             except OSError:
                 pass  # The normal file-based encoder is still available.
@@ -125,4 +150,5 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
             self._discard()
         info.update(filepath=dest, ext='mp3')
         self._downloader.to_stdout(f'__MUSICBOT_EVENT__/mp3_overlap:{int(self.overlap * 1000)}')
+        self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:mp3_encode:{self.encode_ms}')
         return [self.source], info

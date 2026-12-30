@@ -45,8 +45,13 @@ type cachedSearch struct {
 	expires time.Time
 }
 
+// Count yt-dlp launches inside the shared search, including retries without
+// cookies. A cache hit reuses the candidates, never the original attempt count.
+type searchAttemptsKey struct{}
+
 type searchResult struct {
 	page     searchPage
+	attempts int64
 	admitted time.Time // zero for a cache hit or a rejected lookup
 	cached   bool
 }
@@ -111,6 +116,7 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 		}
 		defer release()
 		r := searchResult{admitted: time.Now()}
+		work = context.WithValue(work, searchAttemptsKey{}, &r.attempts)
 		r.page, err = a.downloader.searchYouTubePage(work, query)
 		if work.Err() != nil {
 			return r, work.Err()
@@ -120,6 +126,9 @@ func (a *app) runRankedLookup(ctx context.Context, query string, expectedDuratio
 		}
 		return r, err
 	})
+	if op := mediaOperationFromContext(ctx); op != nil {
+		op.searchAttempts.Add(result.attempts)
+	}
 	if !result.cached {
 		if result.admitted.IsZero() {
 			logMediaStageContext(ctx, "lookup_queue", "youtube", started, 0, false)

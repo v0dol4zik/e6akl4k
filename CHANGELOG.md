@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Break down single YouTube transfer and MP3 BEST processing time in `/perf last`. Distinguish estimated availability waits from time to the first data block, and show search attempts, file details and effective streaming encode speed.
 - Overlap single YouTube WebM/Opus downloads with MP3 BEST encoding. Keep the existing quality, cover art and metadata steps, verify the input and MP3 duration, and fall back to processing the finished file. `/perf last` reports the overlap within transfer time.
 - Share matching YouTube searches across chat, inline, recognition and tracklists. Repeat searches reuse candidates for five minutes and rank them separately for each caller. `/perf last` distinguishes cached searches from cached audio.
 - Reuse the selected YouTube identity after search and recognition, including inline results. The regular path skips an extra metadata probe.
