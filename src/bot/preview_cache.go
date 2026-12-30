@@ -142,6 +142,10 @@ func (a *app) inspectBatchLinks(ctx context.Context, urls []string, format, qual
 						return
 					}
 					defer release()
+					if quick, ok := a.fastYouTubePreview(linkCtx, rawURL); ok {
+						results[i].preview = quick
+						return
+					}
 					results[i].preview, results[i].err = a.inspectURL(linkCtx, rawURL)
 					if results[i].err != nil {
 						results[i].preview, results[i].err = a.youtubePreviewAfterTimeout(ctx, rawURL, results[i].err)

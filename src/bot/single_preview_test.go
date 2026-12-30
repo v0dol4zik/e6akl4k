@@ -129,3 +129,45 @@ func TestFastYouTubePreviewKeepsPlaylistAndSourceGuards(t *testing.T) {
 		t.Fatalf("cancelled request got a direct preview: %+v", preview)
 	}
 }
+
+func TestBatchFastYouTubePreviewAndFallback(t *testing.T) {
+	h := newBatchHarness(t)
+	h.app.cfg.YouTubeSingleExtract = true
+	bin, dir := blockingMediaTool(t, true)
+	h.app.downloader.bin = bin
+	releaseMarker(t, dir, "bbbbbbbbbbb")
+	previous := makeResolverClient
+	t.Cleanup(func() { makeResolverClient = previous })
+	makeResolverClient = func() httpDoer {
+		return handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if active, _, _ := h.app.lookups.Snapshot(); active < 1 || active > 2 {
+				t.Errorf("lookup gate: active=%d", active)
+			}
+			switch r.URL.Query().Get("url") {
+			case "https://www.youtube.com/watch?v=aaaaaaaaaaa":
+				fmt.Fprint(w, `{"title":"A - First","author_name":"A"}`)
+			case "https://www.youtube.com/watch?v=bbbbbbbbbbb":
+				w.WriteHeader(http.StatusForbidden)
+			default:
+				t.Errorf("unexpected oEmbed URL: %s", r.URL)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		})}
+	}
+	urls := []string{"https://youtu.be/aaaaaaaaaaa", "https://music.youtube.com/watch?v=bbbbbbbbbbb", "https://www.youtube.com/watch?v=aaaaaaaaaaa&si=alias"}
+	got := h.app.inspectBatchLinks(t.Context(), urls, "", "")
+	for i, v := range got {
+		if v.err != nil || v.preview.URL != urls[i] || v.preview.direct != (i != 1) {
+			t.Fatalf("position %d: %+v", i, v)
+		}
+	}
+	if label := batchTrackLabel(got[0].preview); label != "A — First" {
+		t.Fatal(label)
+	}
+	if log := string(mustReadFile(t, filepath.Join(dir, "calls.log"))); log != "probe:bbbbbbbbbbb\n" {
+		t.Fatalf("expected one fallback, got: %q", log)
+	}
+	if active, waiting, _ := h.app.lookups.Snapshot(); active != 0 || waiting != 0 {
+		t.Fatal("lookup gate leaked")
+	}
+}

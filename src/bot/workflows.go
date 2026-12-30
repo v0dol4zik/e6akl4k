@@ -869,7 +869,7 @@ func batchPreviewText(previews []mediaPreview, failed []string, lang string) str
 }
 
 func batchTrackLabel(preview mediaPreview) string {
-	label := html.EscapeString(shortenRunes(firstNonEmpty(preview.Title, preview.URL, "Unknown"), 80))
+	label := html.EscapeString(shortenRunes(firstNonEmpty(displayTrackTitle(preview.Artist, preview.Title), preview.URL, "Unknown"), 80))
 	if preview.Artist != "" {
 		label = html.EscapeString(shortenRunes(preview.Artist, 60)) + " — " + label
 	}
