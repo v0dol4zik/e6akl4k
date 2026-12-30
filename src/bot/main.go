@@ -913,12 +913,18 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 	}
 	var results []downloadResult
-	// Short selections can also have cache hits, even when every estimate fits.
-	cacheableSnapshot := pending.Preview.IsPlaylist && pending.Delivery != "zip" && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd)
-	if len(earlyOversized) > 0 || cacheableSnapshot {
+	// Use the selected IDs even when the entire album fits in one ZIP. The
+	// snapshot path can prepare tracks concurrently and materialize local
+	// copies; a bare Telegram file_id is never an archive member.
+	albumZIP := pending.Preview.IsPlaylist && pending.Delivery == "zip" && playlistCount > playlistZIPThreshold
+	prepareStarted := time.Now()
+	if pending.Preview.IsPlaylist && hasPlaylistSnapshot(pending.Preview, playlistStart, playlistEnd) {
 		results, err = a.downloadPlaylistRange(downloadCtx, pending, format, quality, lang, playlistStart, playlistEnd, reporter)
 	} else {
 		results, err = a.runDownloadRangeQueuedWithPreview(downloadCtx, url, format, quality, pending.RangeStart, pending.RangeEnd, pending.Preview, queued, progress)
+	}
+	if albumZIP {
+		logMediaStageContext(downloadCtx, "zip_prepare", sourceHost(url), prepareStarted, 0, err == nil, "mode", "zip")
 	}
 	setDeliveryPositions(results, playlistStart)
 	if err != nil && (!errors.Is(err, errDiskFull) || len(results) == 0) {
@@ -974,15 +980,10 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		a.offerLighterFormats(chatID, userID, oversized, format, quality, pending.Delivery, lang, nil)
 		return
 	}
-	validCount := 0
-	for _, result := range results {
-		if result.Error == "" && regularFileExists(result.FilePath) {
-			validCount++
-		}
-	}
 	var report deliveryReport
 	var deliveryErr error
-	if validCount > playlistZIPThreshold && pending.Delivery == "zip" {
+	// An unavailable track must not turn a requested ZIP into separate messages.
+	if albumZIP {
 		_, releaseArchive, queueErr := a.archives.AcquireNotify(downloadCtx, func(position int) {
 			a.editStatusMessage(status, locale.Text("archive_queued", lang, "position", strconv.Itoa(position)))
 		})
@@ -1811,7 +1812,9 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 				lease.reconcile()
 			}()
 			if err == nil {
+				packStarted := time.Now()
 				err = createZIPContext(work, zipPath, chunk, true)
+				logMediaStageContext(ctx, "zip_pack", "local", packStarted, 0, err == nil, "mode", "zip")
 				err = firstError(checkpointDiskWrite(work), err)
 				if err != nil {
 					resumeDiskWrite(work)
