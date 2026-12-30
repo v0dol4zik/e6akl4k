@@ -195,6 +195,7 @@ var texts = map[string]map[string]string{
 	"perf_extract_to_metadata":       {"ru": "запуск и получение данных", "en": "startup and metadata"},
 	"perf_extract_selection":         {"ru": "выбор формата", "en": "format selection"},
 	"perf_http_open":                 {"ru": "до заголовков HTTP", "en": "time to HTTP headers"},
+	"perf_deno_calls":                {"ru": "вызовов: {count} · максимум: {longest}", "en": "calls: {count} · longest: {longest}"},
 	"perf_same_url":                  {"ru": "повтор URL", "en": "same URL"},
 	"perf_disk_cache":                {"ru": "значения из кэша yt-dlp", "en": "yt-dlp cache values"},
 	"perf_transfer_headers":          {"ru": "до заголовков HTTP", "en": "time to HTTP headers"},
@@ -222,6 +223,7 @@ var texts = map[string]map[string]string{
 	"perf_source_postprocess":        {"ru": "обработка аудио", "en": "audio processing"},
 	"perf_zip_prepare":               {"ru": "подготовка треков для ZIP", "en": "ZIP track preparation"},
 	"perf_zip_copies":                {"ru": "локальных копий из Telegram", "en": "local Telegram copies"},
+	"perf_zip_file_id_send":          {"ru": "повторная отправка ZIP по file_id", "en": "ZIP file_id delivery"},
 	"perf_zip_pack":                  {"ru": "упаковка ZIP", "en": "ZIP packaging"},
 	"perf_telegram_upload":           {"ru": "загрузка в Telegram", "en": "telegram upload"},
 	"perf_telegram_file_id_send":     {"ru": "отправка по file_id", "en": "file_id delivery"},
@@ -642,6 +644,7 @@ var texts = map[string]map[string]string{
 		"ru": "упаковываю {count} треков в ZIP…",
 		"en": "packing {count} tracks into a ZIP…",
 	},
+	"zip_delivery_unconfirmed": {"ru": "Telegram не подтвердил отправку ZIP. архив ещё может прийти.", "en": "Telegram didn't confirm ZIP delivery. the archive may still arrive."},
 	"zip_caption": {
 		"ru": "<b>плейлист — {count} треков</b>\n{size} | {fmt}{skipped}",
 		"en": "<b>playlist — {count} tracks</b>\n{size} | {fmt}{skipped}",

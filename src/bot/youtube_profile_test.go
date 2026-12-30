@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -17,7 +18,23 @@ func TestYouTubeProfile(t *testing.T) {
 	if msg != "warning\nfailure" || got == nil || got.requests != 2 || got.repeated != 1 || got.http != 68*time.Millisecond || got.reads != 3 || got.values != 2 || got.deno != 11*time.Millisecond || got.pot != 17*time.Millisecond {
 		t.Fatal(msg, got)
 	}
-	for _, bad := range []string{ok + ok, prefix + "private", prefix + "2:2:0:0:0:0:0", prefix + "0:0:42:0:0:0:0", prefix + "1:0:1:3:4:0:0", prefix + "1:0:0:0:0:-1:0", prefix + "1:0:0:0:0:86400000:0"} {
+	if lines := strings.Join(got.lines("en"), " "); strings.Contains(lines, "calls:") {
+		t.Fatalf("invented count for legacy event: %s", lines)
+	}
+	for _, bad := range []string{
+		ok + ok,
+		prefix + "private",
+		prefix + "2:2:0:0:0:0:0",
+		prefix + "0:0:42:0:0:0:0",
+		prefix + "1:0:1:3:4:0:0",
+		prefix + "1:0:0:0:0:-1:0",
+		prefix + "1:0:0:0:0:86400000:0",
+		prefix + "0:0:0:0:0:88:0:1",
+		prefix + "0:0:0:0:0:88:0:0:0",
+		prefix + "0:0:0:0:0:22:0:1:23",
+		prefix + "0:0:0:0:0:22:0:2:5",
+		prefix + "0:0:0:0:0:22:0:10001:5",
+	} {
 		if msg, p := splitSearchProfile("failure\n" + bad); msg != "failure\n" || p != nil {
 			t.Errorf("unexpected diagnostic %q %+v", msg, p)
 		}
@@ -89,5 +106,39 @@ exec "$REAL_YT_DLP" "${@:1:$#-2}" --proxy '' -- localprofile:0
 		if files, err := os.ReadDir(d.downloadDir); err != nil || len(files) != 0 {
 			t.Fatal(files, err)
 		}
+	}
+}
+
+func TestAlbumDenoStats(t *testing.T) {
+	h := newBatchHarness(t)
+	a := h.app
+	a.cfg.AdminIDs = map[int64]bool{10: true}
+	a.setLang(10, "en")
+	op := newMediaOperation("playlist")
+	op.configure(reusableAlbum(), "mp3", "best")
+	ctx := withMediaOperation(t.Context(), op)
+	r := captureTimings(t)
+	var wg sync.WaitGroup
+	for _, profile := range []string{"0:0:0:0:0:120:0:2:81", "0:0:0:0:0:95:0:1:95", "0:0:0:0:0:199:0", "0:0:0:0:0:0:0:0:0", "invalid"} {
+		wg.Go(func() {
+			e := newDownloadEvents(ctx, []string{"--print", extractMetadataTemplate})
+			for _, marker := range []string{"ready", "metadata", "profile:" + profile, "selected", "transfer"} {
+				e.event(mediaEventPrefix + marker)
+			}
+		})
+	}
+	wg.Wait()
+	a.finishMedia(ctx, 10, "youtube", true)
+	for len(r.samples) > 0 {
+		h.state.recordMediaStage(t.Context(), <-r.samples)
+	}
+	h.snapshot()
+	a.handleMessage(lastfmCommand(10, "/perf last"))
+	report := h.snapshot()
+	if len(report) != 1 || !strings.Contains(report[0].text, "Deno · calls: 3 · longest: 95ms") || strings.Contains(report[0].text, "414ms") {
+		t.Fatalf("album stats: %+v", report)
+	}
+	if op.branch().albumDeno.Load() != nil {
+		t.Fatal("a second selection inherited the first Deno profile")
 	}
 }

@@ -17,6 +17,16 @@ import (
 type youtubeProfile struct {
 	requests, repeated, reads, values int
 	http, deno, pot                   time.Duration
+	denoStats                         denoStats
+}
+
+type denoStats struct {
+	calls   int
+	longest time.Duration
+}
+
+func (d denoStats) describe(lang string) string {
+	return locale.Text("perf_deno_calls", lang, "count", strconv.Itoa(d.calls), "longest", shortDuration(d.longest))
 }
 
 func profileNumbers(raw string, count int) ([]int, bool) {
@@ -36,11 +46,26 @@ func profileNumbers(raw string, count int) ([]int, bool) {
 }
 
 func parseYouTubeProfile(raw string) *youtubeProfile {
-	v, ok := profileNumbers(raw, 7)
+	// The original seven fields only reported cumulative Deno time.
+	count := strings.Count(raw, ":") + 1
+	if count != 7 && count != 9 {
+		return nil
+	}
+	v, ok := profileNumbers(raw, count)
 	if !ok || v[0] > 10000 || v[1] >= max(v[0], 1) || v[3] > 10000 || v[4] > v[3] || v[0] == 0 && v[2] != 0 {
 		return nil
 	}
-	return &youtubeProfile{requests: v[0], repeated: v[1], http: time.Duration(v[2]) * time.Millisecond, reads: v[3], values: v[4], deno: time.Duration(v[5]) * time.Millisecond, pot: time.Duration(v[6]) * time.Millisecond}
+	p := &youtubeProfile{requests: v[0], repeated: v[1], http: time.Duration(v[2]) * time.Millisecond,
+		reads: v[3], values: v[4], deno: time.Duration(v[5]) * time.Millisecond, pot: time.Duration(v[6]) * time.Millisecond}
+	if count == 9 {
+		calls, peak := v[7], v[8]
+		// Each duration is rounded down to whole milliseconds by the plugin.
+		if calls > 10000 || peak > v[5] || (calls == 0 && v[5] != 0) || (calls > 0 && int64(v[5]) >= int64(calls)*int64(peak+1)) {
+			return nil
+		}
+		p.denoStats = denoStats{calls: calls, longest: time.Duration(peak) * time.Millisecond}
+	}
+	return p
 }
 
 // Never mix a diagnostic with a provider error, even if a process failed.
@@ -91,8 +116,12 @@ func (p *youtubeProfile) lines(lang string) []string {
 	if p.reads > 0 {
 		lines = append(lines, fmt.Sprintf("    ↳ %s · %d/%d", locale.Text("perf_disk_cache", lang), p.values, p.reads))
 	}
-	if p.deno > 0 {
-		lines = append(lines, "    ↳ Deno · "+shortDuration(p.deno))
+	if p.deno > 0 || p.denoStats.calls > 0 {
+		line := "    ↳ Deno · " + shortDuration(p.deno)
+		if p.denoStats.calls > 0 {
+			line += " · " + p.denoStats.describe(lang)
+		}
+		lines = append(lines, line)
 	}
 	if p.pot > 0 {
 		lines = append(lines, "    ↳ PO Token · "+shortDuration(p.pot))

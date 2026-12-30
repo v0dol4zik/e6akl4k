@@ -22,6 +22,7 @@ type mediaOperation struct {
 	searchAttempts atomic.Int64
 	searchProfile  atomic.Pointer[youtubeProfile]
 	stream         atomic.Pointer[streamProperties]
+	albumDeno      atomic.Pointer[denoStats]
 }
 
 // Keep non-timing details out of SQLite measurements and Prometheus labels.
@@ -31,6 +32,7 @@ type lastMediaTrace struct {
 	searchAttempts int64
 	searchProfile  *youtubeProfile
 	stream         *streamProperties
+	albumDeno      *denoStats
 }
 
 type mediaOperationKey struct{}
@@ -143,6 +145,25 @@ func (op *mediaOperation) configure(p pendingURL, format, quality string) {
 	}
 }
 
+// An immutable snapshot belongs to this selection, not the search keyboard.
+// Track preparations can overlap: do not present their sum as wall time.
+func (op *mediaOperation) observeAlbumDeno(d denoStats) {
+	if op == nil || op.tracks < 2 || d.calls == 0 {
+		return
+	}
+	for {
+		prev := op.albumDeno.Load()
+		next := d
+		if prev != nil {
+			next.calls += prev.calls
+			next.longest = max(next.longest, prev.longest)
+		}
+		if op.albumDeno.CompareAndSwap(prev, &next) {
+			return
+		}
+	}
+}
+
 func (a *app) finishMedia(ctx context.Context, userID int64, source string, ok bool) {
 	op := mediaOperationFromContext(ctx)
 	elapsed := time.Since(op.started)
@@ -153,7 +174,10 @@ func (a *app) finishMedia(ctx context.Context, userID int64, source string, ok b
 	logMediaElapsed(ctx, "request_processing", source, max(0, elapsed-op.choice), 0, ok)
 	// Only the in-memory pointer for /perf last links the random ID to the requester.
 	a.mu.Lock()
-	a.lastTrace.set(userID, lastMediaTrace{id: op.id, searchAttempts: op.searchAttempts.Load(), searchProfile: op.searchProfile.Load(), stream: op.stream.Load()})
+	a.lastTrace.set(userID, lastMediaTrace{
+		id: op.id, searchAttempts: op.searchAttempts.Load(), searchProfile: op.searchProfile.Load(),
+		stream: op.stream.Load(), albumDeno: op.albumDeno.Load(),
+	})
 	a.mu.Unlock()
 }
 

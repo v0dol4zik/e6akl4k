@@ -67,6 +67,8 @@ type deliveryReport struct {
 	// TooLarge lists the failed tracks that did not fit the Telegram upload limit; they are
 	// answered with lighter formats instead of an error.
 	TooLarge []downloadResult
+	// Present only for one confirmed document containing every requested position.
+	archive albumZIPDocument
 }
 
 func (r *deliveryReport) add(other deliveryReport) {
@@ -136,6 +138,7 @@ type app struct {
 	langMu       sync.Mutex
 	userLang     fifoCache[int64, languagePreference]
 	userPref     fifoCache[int64, userPreference]
+	albumZIPs    fifoCache[albumZIPKey, albumZIPDocument]
 	lastTrace    fifoCache[int64, lastMediaTrace]
 	tagPrompts   fifoCache[int64, tagPrompt]
 	urls         map[string]pendingURL
@@ -884,6 +887,17 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 		return
 	}
+	key, reuseZIP := a.albumKey(downloadCtx, pending, format, quality)
+	if reuseZIP && len(earlyOversized) == 0 {
+		if handled, sendErr := a.tryAlbumZIP(downloadCtx, key, pending, format, lang); handled {
+			if sendErr != nil {
+				finishDelivery(deliveryReport{}, sendErr)
+			} else {
+				historyStatus = "delivered"
+			}
+			return
+		}
+	}
 	var trackStarted, lastProgress time.Time
 	reporter.stage(locale.Text("stage_source", lang))
 	queued := func(position int) {
@@ -997,6 +1011,9 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		}
 		defer releaseArchive()
 		report, deliveryErr = a.sendZIPArchives(downloadCtx, chatID, results, format, lang, nil, reporter)
+		if reuseZIP && err == nil && deliveryErr == nil && report.Delivered == playlistCount && report.Failed == 0 {
+			a.rememberAlbumZIP(key, report.archive, pending, format, quality, results)
+		}
 	} else {
 		reporter.stage(locale.Text("stage_prepare", lang))
 		report, deliveryErr = a.sendResultsIndividuallyWithSummary(chatID, results, format, lang, err == nil, reporter)
@@ -1319,6 +1336,7 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 			a.safeEdit(callback, locale.Text("download_error", lang, "error", locale.Text("unknown_error", lang)), "HTML", nil)
 			return
 		}
+		a.forgetAlbumZIPs(userID)
 		a.safeEdit(callback, locale.Text("history_cleared", lang), "HTML", nil)
 		return
 	}
@@ -1778,6 +1796,7 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 		valid[i] = copies[0]
 	}
 	chunks := splitResultsBySize(valid, a.fileLimit()*9/10)
+	var archive albumZIPDocument
 	delivered := alreadySent
 	skipped := len(results) - len(valid) - alreadySent
 	skippedLine := ""
@@ -1880,6 +1899,10 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 			a.sendText(chatID, locale.Text("zip_error", lang, "error", html.EscapeString(err.Error())), "HTML", nil)
 			return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, fmt.Errorf("%w: %v", errDeliveryReported, err)
 		}
+		if a.cfg.AlbumZIPCache && part == nil && len(chunk) == len(results) && confirmedDocument(message) &&
+			(message.Document.FileSize == 0 || int64(message.Document.FileSize) == info.Size()) {
+			archive = albumZIPDocument{id: message.Document.FileID, size: info.Size()}
+		}
 		var positions []confirmedPosition
 		for _, track := range chunk {
 			audio := audioExtensions[strings.ToLower(filepath.Ext(track.FilePath))]
@@ -1892,7 +1915,7 @@ func (a *app) sendZIPArchives(ctx context.Context, chatID int64, results []downl
 	if delivered > 0 && part == nil {
 		a.sendText(chatID, locale.Text("zip_sent", lang), "", nil)
 	}
-	return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge}, nil
+	return deliveryReport{Delivered: delivered, Failed: len(results) - delivered, TooLarge: tooLarge, archive: archive}, nil
 }
 
 // zipName names archive index of total; the archives of a playlist part carry its tracks, padded
