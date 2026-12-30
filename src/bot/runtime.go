@@ -171,6 +171,7 @@ func main() {
 		return
 	}
 	dispatcher := newUpdateDispatcher(cfg.UpdateQueueSize)
+	dispatcher.downloading = application.isDownloading
 	process := func(job dispatchJob) {
 		success := application.handleJob(job)
 		application.pollStatus.finish(ctx, state, job.update.UpdateID, success)

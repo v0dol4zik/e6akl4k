@@ -218,6 +218,12 @@ func (a *app) handleJob(job dispatchJob) (success bool) {
 			success = receipt.complete() || (receipt != nil && receipt.noticeDelivered)
 		}
 	}()
+	// This menu is already in the persisted queue. It must not replace the
+	// active delivery receipt, observe a new profile, or change preferences.
+	if job.readOnly && privateMenu(update) {
+		a.showInfoMenu(update.Message, a.langOrDefault(update.Message.From.ID))
+		return true
+	}
 	if a.store != nil && update.UpdateID > 0 && !priorityUpdate(update) && (update.Message != nil || update.CallbackQuery != nil) {
 		owner := updateOwnerKey(update)
 		receipt = &deliveryReceipt{store: a.store, timing: timing, id: update.UpdateID, Confirmed: make(map[int]bool)}
@@ -276,10 +282,8 @@ func (a *app) handleMessage(message *tgbotapi.Message) {
 			a.sendText(message.Chat.ID, a.guideText("welcome", lang), "HTML", nil)
 		case "language":
 			a.sendText(message.Chat.ID, locale.ChooseLanguageText, "", languageKeyboard())
-		case "help":
-			a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
-		case "settings":
-			a.sendText(message.Chat.ID, a.settingsText(userID, lang), "HTML", settingsKeyboard(lang))
+		case "help", "settings":
+			a.showInfoMenu(message, lang)
 		case "edit":
 			a.startTagEdit(message, lang)
 		case "history":
@@ -1343,6 +1347,15 @@ func (a *app) handleHistoryChoice(callback *tgbotapi.CallbackQuery) {
 	}
 	a.confirmMedia(receipt, confirmed, true, 1)
 	a.store.increment(a.ctx, "cache_hits")
+}
+
+func (a *app) showInfoMenu(message *tgbotapi.Message, lang string) {
+	switch message.Command() {
+	case "help":
+		a.sendText(message.Chat.ID, a.guideText("help", lang), "HTML", helpKeyboard(lang))
+	case "settings":
+		a.sendText(message.Chat.ID, a.settingsText(message.From.ID, lang), "HTML", settingsKeyboard(lang))
+	}
 }
 
 func (a *app) settingsText(userID int64, lang string) string {
