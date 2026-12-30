@@ -97,6 +97,9 @@ func (e vkVideoError) Error() string { return locale.Text(string(e), locale.Defa
 // downloadResult stores messages, not errors. Translate only known, sanitized
 // messages and leave errors from other sources unchanged.
 func localizedMediaError(message, lang string) string {
+	if message == errYouTubeStalled.Error() {
+		return locale.Text("export_timeout", lang)
+	}
 	if code := vkVideoErrorCode(message); code != "" {
 		return locale.Text(string(code), lang)
 	}

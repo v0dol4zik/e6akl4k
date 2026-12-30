@@ -18,9 +18,27 @@ func yandexTransientMessage(stderr string) bool {
 	return transientNetworkKind(low) != "" || strings.Contains(low, "temporarily unavailable") || strings.Contains(low, "request signature rejected")
 }
 
+const minimumRetryTime = 5 * time.Second
+
+// A backoff must not consume the time needed by the next attempt.
+func waitYandexRetry(ctx context.Context, attempt int) bool {
+	delay := time.Duration(attempt) * time.Second
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < delay+minimumRetryTime {
+		return false
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return retryBudget(ctx)
+	}
+}
+
 func retryBudget(ctx context.Context) bool {
 	deadline, ok := ctx.Deadline()
-	return ctx.Err() == nil && (!ok || time.Until(deadline) >= 5*time.Second)
+	return ctx.Err() == nil && (!ok || time.Until(deadline) >= minimumRetryTime)
 }
 
 // Return only fixed labels, since stderr can contain signed URLs.
