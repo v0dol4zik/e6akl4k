@@ -244,6 +244,7 @@ type downloader struct {
 	ytdlpSleepRequests  int
 	ytdlpFragments      int
 	youtubeMP3Stream    bool
+	canSplitMP3         func() bool
 	// youtubeClients and youtubeCookieClients pin the player clients of the anonymous and the
 	// signed-in YouTube download; empty keeps yt-dlp's defaults.
 	youtubeClients       string
@@ -839,6 +840,9 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		name, payload, processor := "mp3_bitrate.py", extractors.MP3Bitrate, "MusicBotMP3Bitrate:bitrate="+quality
 		if streamMP3 {
 			name, payload, processor = "mp3_stream.py", extractors.MP3Stream, "MusicBotMP3Stream"
+			if d.canSplitMP3 != nil && d.canSplitMP3() {
+				processor += ":split=1"
+			}
 		} else if singleYouTube {
 			processor += ";timing=1"
 		}

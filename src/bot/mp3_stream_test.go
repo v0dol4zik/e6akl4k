@@ -82,6 +82,8 @@ case " $* " in
         touch "$MARKER"
         case "$SCENARIO" in
             broken_pipe) exit 19;;
+            split_encoder) case " $* " in *" -f nut -i "*) exit 19;; esac;;
+            split_decoder) case " $* " in *" -f nut pipe:1 "*) "$REAL_FFMPEG" "$@"; exit 19;; esac;;
             truncated)
                 for out do :; done
                 cat >/dev/null
@@ -99,13 +101,14 @@ exec "$REAL_FFMPEG" "$@"
 	}{
 		{"serial", "best", false, false}, {"stream", "best", true, true},
 		{"broken_pipe", "best", true, false}, {"truncated", "best", true, false},
-		{"fixed", "128", false, false},
+		{"split", "best", true, true}, {"split_decoder", "best", true, false},
+		{"split_encoder", "best", true, false}, {"fixed", "128", false, false},
 	} {
 		dir := t.TempDir()
 		marker := filepath.Join(dir, "started")
 		t.Setenv("MARKER", marker)
 		t.Setenv("SCENARIO", tc.name)
-		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled}
+		d := downloader{bin: ytdlp, downloadDir: dir, ffmpegBin: "ffmpeg", maxFileSize: maxFileSize, youtubeMP3Stream: tc.enabled, canSplitMP3: func() bool { return strings.HasPrefix(tc.name, "split") }}
 		preview := mediaPreview{URL: raw, SourceID: id, direct: true, TrackCount: 1, DurationSeconds: 4}
 		op := newMediaOperation("single")
 		op.configure(pendingURL{Preview: preview}, "mp3", tc.quality)
@@ -125,7 +128,7 @@ exec "$REAL_FFMPEG" "$@"
 		if _, err := os.Stat(marker); (err == nil) != tc.enabled {
 			t.Fatalf("%s: stream attempt=%v", tc.name, err)
 		}
-		if props := op.stream.Load(); props == nil || props.seconds != 4 || props.codec != "opus" {
+		if props := op.stream.Load(); props == nil || props.seconds != 4 || props.codec != "opus" || props.split != (tc.name == "split") {
 			t.Fatalf("%s: stream properties = %+v", tc.name, props)
 		}
 		counts := map[string]int{}
@@ -176,5 +179,36 @@ exec "$REAL_FFMPEG" "$@"
 		} else if summary != reference {
 			t.Fatalf("%s: %s != %s", tc.name, summary, reference)
 		}
+	}
+}
+
+func TestSeparateDecoderAdmission(t *testing.T) {
+	a := newApp(t.Context(), nil, nil)
+	if a.canSplitMP3() {
+		t.Fatal("no admission")
+	}
+	_, done, err := a.downloads.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if !a.canSplitMP3() {
+		t.Fatal("idle second CPU")
+	}
+	_, release, err := a.archives.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.canSplitMP3() {
+		t.Fatal("archive in progress")
+	}
+	release()
+	_, other, err := a.downloads.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other()
+	if a.canSplitMP3() {
+		t.Fatal("concurrent downloads")
 	}
 }

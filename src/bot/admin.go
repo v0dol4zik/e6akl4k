@@ -567,6 +567,9 @@ func (s streamProperties) describe(lang string, input, output int64, elapsed map
 	if output > 0 {
 		lines = append(lines, locale.Text("perf_output", lang)+" · "+humanSize(output, lang))
 	}
+	if s.split {
+		lines = append(lines, locale.Text("perf_mp3_split", lang))
+	}
 	if d := elapsed["mp3_encode"]; d > 0 && s.seconds > 0 {
 		lines = append(lines, fmt.Sprintf("%s · %.1f×", locale.Text("perf_mp3_encode", lang), float64(s.seconds)/d.Seconds()))
 	}

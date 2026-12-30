@@ -150,6 +150,8 @@ func (e *downloadEvents) event(line string) {
 		if err == nil && ms >= 0 && ms < 24*time.Hour.Milliseconds() {
 			e.elapsed("mp3_overlap", time.Duration(ms)*time.Millisecond, 0)
 		}
+	case event == "split" && !e.postAt.IsZero() && e.timing.single:
+		e.timing.props.split = true
 	case event == "complete":
 		if op := mediaOperationFromContext(e.ctx); op != nil && e.timing.single && !e.postAt.IsZero() && op.tracks == 1 {
 			props := e.timing.props

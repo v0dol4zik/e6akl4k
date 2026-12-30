@@ -6,7 +6,7 @@ import os
 import subprocess
 import threading
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 
 from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 from yt_dlp.utils import PostProcessingError, replace_extension
@@ -15,8 +15,9 @@ from yt_dlp.utils import PostProcessingError, replace_extension
 class MusicBotMP3StreamPP(FFmpegPostProcessor):
     """Speculative only: leave ExtractAudio, metadata and artwork in the PP chain."""
 
-    def __init__(self, downloader):
+    def __init__(self, downloader, split=None):
         super().__init__(downloader)
+        self.split = split == '1'
         self.worker = None
         self.done = threading.Event()
         self.aborted = False
@@ -86,28 +87,49 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         with stream:
             try:
                 # Local stdin only. Inherit yt-dlp's process group for cancellation.
-                cmd = [self.executable or 'ffmpeg', '-nostdin', '-y', '-v', 'error', '-xerror',
-                       '-protocol_whitelist', 'pipe', '-f', 'matroska', '-i', 'pipe:0',
-                       '-map', '0:a:0', '-vn', '-c:a', 'libmp3lame', '-q:a', '0',
-                       '-abort_on', 'empty_output', '-f', 'mp3', 'file:' + self.temp]
-                with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                      stderr=subprocess.DEVNULL) as proc:
-                    with proc.stdin:
+                ff = [self.executable or 'ffmpeg', '-nostdin', '-y', '-v', 'error', '-xerror',
+                      '-protocol_whitelist', 'pipe', '-f']
+                source = [*ff, 'matroska', '-i', 'pipe:0', '-map', '0:a:0', '-vn']
+                mp3 = ['-c:a', 'libmp3lame', '-q:a', '0', '-abort_on', 'empty_output',
+                       '-f', 'mp3', 'file:' + self.temp]
+                # glibc selects the private v3 library only on compatible CPUs.
+                # No effect on probing, other formats or the file-based retry.
+                env = None
+                if os.path.isdir('/opt/musicbot-lame/glibc-hwcaps'):
+                    env = os.environ.copy()
+                    env['LD_LIBRARY_PATH'] = '/opt/musicbot-lame' + (
+                        ':' + env['LD_LIBRARY_PATH'] if env.get('LD_LIBRARY_PATH') else '')
+                with ExitStack() as stack:
+                    def spawn(command, stdin, stdout, env=None):
+                        return stack.enter_context(subprocess.Popen(
+                            command, stdin=stdin, stdout=stdout, stderr=subprocess.DEVNULL, env=env))
+
+                    if self.split:
+                        # Self-describing float PCM: do not infer channels or rate
+                        # from provider hints. No PCM file, segmenting or splicing.
+                        feeder = spawn([*source, '-c:a', 'pcm_f32le', '-f', 'nut', 'pipe:1'],
+                                       subprocess.PIPE, subprocess.PIPE)
+                        with feeder.stdout:
+                            encoder = spawn([*ff, 'nut', '-i', 'pipe:0', *mp3],
+                                            feeder.stdout, subprocess.DEVNULL, env)
+                    else:
+                        feeder = encoder = spawn(source + mp3, subprocess.PIPE, subprocess.DEVNULL, env)
+                    with feeder.stdin:
                         while True:
                             # Check before read: a final write can race with temporary EOF.
                             if self.aborted:
-                                proc.kill()
+                                feeder.kill()
                                 return
                             finished = self.done.is_set()
                             block = stream.read(65536)
                             if block:
-                                proc.stdin.write(block)
+                                feeder.stdin.write(block)
                                 digest.update(block)
                             elif finished:
                                 break
                             else:
                                 self.done.wait(0.05)
-                if proc.returncode == 0:
+                if feeder.returncode == encoder.returncode == 0:
                     self.encode_ms = int((time.monotonic() - self.started) * 1000)
                     self.digest = digest.digest()
             except OSError:
@@ -152,5 +174,7 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
             self._discard()
         info.update(filepath=dest, ext='mp3')
         self._downloader.to_stdout(f'__MUSICBOT_EVENT__/mp3_overlap:{int(self.overlap * 1000)}')
+        if self.split:
+            self._downloader.to_stdout('__MUSICBOT_EVENT__/split')
         self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:mp3_encode:{self.encode_ms}')
         return [self.source], info

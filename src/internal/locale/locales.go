@@ -195,6 +195,7 @@ var texts = map[string]map[string]string{
 	"perf_input":                     {"ru": "исходник", "en": "source audio"},
 	"perf_output":                    {"ru": "готовый файл", "en": "output file"},
 	"perf_search_attempts":           {"ru": "попыток поиска", "en": "search attempts"},
+	"perf_mp3_split":                 {"ru": "MP3 · отдельный декодер", "en": "MP3 · separate decoder"},
 	"perf_mp3_encode":                {"ru": "скорость кодирования MP3", "en": "MP3 encoding speed"},
 	"perf_transfer_setup":            {"ru": "до старта загрузчика", "en": "before downloader start"},
 	"perf_transfer_availability":     {"ru": "ожидание доступности (оценка)", "en": "availability delay (estimated)"},

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -146,6 +147,9 @@ func main() {
 	application := newAppWithServices(ctx, bot, dl, state, cfg)
 	application.pollStatus = &updatePollStatus{}
 	dl.onCookieRetry = application.reportCookieRetry
+	if cfg.YouTubeMP3Split && runtime.GOMAXPROCS(0) >= 2 && runtime.NumCPU() >= 2 {
+		dl.canSplitMP3 = application.canSplitMP3
+	}
 	if cfg.CacheChatID != 0 {
 		application.inline = newInlineService(state, cfg.CacheTTL)
 		log.Printf("Inline-режим включён, cache-чат: %d", cfg.CacheChatID)
@@ -461,4 +465,14 @@ func botCommands(lang string, lastfm bool) []tgbotapi.BotCommand {
 	return append(commands,
 		tgbotapi.BotCommand{Command: "notify", Description: locale.Text("command_notify", lang)},
 		tgbotapi.BotCommand{Command: "id", Description: locale.Text("command_id", lang)})
+}
+
+// Sample at admission. A new job never interrupts an encode in progress.
+func (a *app) canSplitMP3() bool {
+	active, waiting, _ := a.downloads.Snapshot()
+	if active != 1 || waiting != 0 {
+		return false
+	}
+	archive, queued, _ := a.archives.Snapshot()
+	return archive == 0 && queued == 0
 }

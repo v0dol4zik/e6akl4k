@@ -291,3 +291,19 @@ func TestYouTubeMP3StreamSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestYouTubeMP3SplitSwitch(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "test")
+	for _, tc := range []struct {
+		value          string
+		enabled, valid bool
+	}{
+		{"", true, true}, {"false", false, true}, {"true", true, true}, {"bad", false, false},
+	} {
+		t.Setenv("YOUTUBE_MP3_SPLIT", tc.value)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || cfg.YouTubeMP3Split != tc.enabled {
+			t.Fatalf("%q: enabled=%v err=%v", tc.value, cfg.YouTubeMP3Split, err)
+		}
+	}
+}

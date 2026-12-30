@@ -53,6 +53,7 @@ func (e *downloadEvents) extractDetails() {
 type streamProperties struct {
 	seconds int
 	codec   string
+	split   bool
 }
 
 type transferTiming struct {
