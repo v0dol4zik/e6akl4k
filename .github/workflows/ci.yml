@@ -77,9 +77,9 @@ jobs:
           docker compose version
       - name: Check shell scripts
         run: |
-          for script in *.sh tests/*.sh; do bash -n "$script"; done
+          for script in *.sh tests/*.sh tools/*.sh; do bash -n "$script"; done
           # deploy-common.sh is sourced by both entry points.
-          shellcheck -x -S warning bootstrap.sh build-bot.sh deploy.sh rollback.sh tests/*.sh
+          shellcheck -x -S warning bootstrap.sh build-bot.sh deploy.sh rollback.sh tests/*.sh tools/*.sh
       - name: Check Python adapters without provider sessions
         working-directory: src/internal/extractors
         run: |
