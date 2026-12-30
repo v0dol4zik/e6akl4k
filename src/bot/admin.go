@@ -455,7 +455,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	}
 	defer rows.Close()
 	var header string
-	var cached, searchCached, failed, previous, multi bool
+	var cached, searchCached, historySearch, failed, previous, multi bool
 	var sourceBytes, outputBytes int64
 	var extractions, transfers int
 	elapsed := map[string]time.Duration{}
@@ -481,6 +481,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		}
 		switch stage {
 		case "search_lookup":
+			historySearch = mode == "history_search"
 			searchCached = mode == "search_cache" && trace.searchAttempts == 0
 		case "source_extract":
 			extractions++
@@ -530,6 +531,8 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			label := stage
 			if stage == "search_lookup" && searchCached {
 				label = "search_cached"
+			} else if stage == "search_lookup" && historySearch {
+				label = "search_history"
 			}
 			lines = append(lines, locale.Text("perf_"+label, lang)+" · "+shortDuration(d))
 			switch stage {

@@ -77,6 +77,7 @@ func (r *deliveryReport) add(other deliveryReport) {
 }
 
 type pendingURL struct {
+	moreQuery  string         // transient: full-search action for a private history match
 	feedback   *cacheFeedback // transient; never persisted in delivery receipts
 	operation  *mediaOperation
 	confirmed  map[int]bool // original positions carried across a retry button
@@ -514,6 +515,8 @@ func (a *app) handleCallback(callback *tgbotapi.CallbackQuery) {
 		a.handlePendingCancel(callback)
 	case strings.HasPrefix(data, "delivery:"):
 		a.handleDeliveryChoice(callback)
+	case strings.HasPrefix(data, "ytmore:"):
+		a.searchBeyondHistory(callback)
 	case strings.HasPrefix(data, "pick:"):
 		a.handleSearchPick(callback)
 	case strings.HasPrefix(data, "range:"):

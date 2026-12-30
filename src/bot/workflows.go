@@ -198,7 +198,9 @@ func (a *app) handlePrivateSearch(message *tgbotapi.Message, query, lang string)
 		return
 	}
 	operation := a.currentTiming(message.From.ID).begin("single", "text")
-	a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, nil, false, 0)
+	if !a.offerHistoryResults(message, query, lang, operation) {
+		a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, nil, false, 0)
+	}
 }
 
 func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int64, query, lang string, status *tgbotapi.Message, resolved bool, expectedDuration int) {
@@ -234,10 +236,15 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 		a.replaceStatusText(chatID, status, locale.Text("search_error", lang))
 		return
 	}
+	a.showSearchCandidates(ctx, operation, chatID, userID, lang, status, resolved, candidates, "")
+}
+
+func (a *app) showSearchCandidates(ctx context.Context, operation *mediaOperation, chatID, userID int64, lang string, status *tgbotapi.Message, resolved bool, candidates []inlineCandidate, moreQuery string) {
 	if a.store != nil {
 		a.store.increment(a.ctx, "searches")
 	}
 	keys := make([]string, 0, len(candidates))
+	visible := make([]inlineCandidate, 0, len(candidates))
 	for _, item := range candidates {
 		seconds := inlineDurationSeconds(item.Duration)
 		sourceID, extractor := item.SourceID, item.Extractor
@@ -248,8 +255,13 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 			}
 		}
 		preview := mediaPreview{URL: item.URL, Title: item.Title, Artist: item.Artist, Duration: item.Duration, DurationSeconds: seconds, TrackCount: 1, SourceID: sourceID, Extractor: extractor}
-		key, keyErr := a.storeURL(pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation})
+		pending := pendingURL{URL: item.URL, ChatID: chatID, UserID: userID, Preview: preview, operation: operation}
+		if len(keys) == 0 {
+			pending.moreQuery = moreQuery
+		}
+		key, keyErr := a.storeURL(pending)
 		if keyErr == nil {
+			visible = append(visible, item)
 			keys = append(keys, key)
 		}
 	}
@@ -258,7 +270,11 @@ func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int
 		return
 	}
 	prefix := searchResultsHeader(resolved, lang)
-	keyboard := searchKeyboard(keys, candidates, lang)
+	keyboard := searchKeyboard(keys, visible, lang)
+	if moreQuery != "" {
+		prefix = locale.Text("search_history", lang)
+		keyboard.InlineKeyboard = append(keyboard.InlineKeyboard, tgbotapi.NewInlineKeyboardRow(tgbotapi.NewInlineKeyboardButtonData(locale.Text("search_more", lang), "ytmore:"+keys[0])))
+	}
 	shown := a.showChoiceKeyboard(chatID, status, prefix, keyboard, keys...)
 	logMediaStageContext(ctx, "search_results", "telegram", operation.started, 0, shown)
 }
