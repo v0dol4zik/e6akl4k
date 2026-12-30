@@ -457,7 +457,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	var header string
 	var cached, searchCached, failed, previous, multi bool
 	var sourceBytes, outputBytes int64
-	var transfers int
+	var extractions, transfers int
 	elapsed := map[string]time.Duration{}
 	for rows.Next() {
 		var stage, entry, format, quality, mode string
@@ -482,6 +482,8 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		switch stage {
 		case "search_lookup":
 			searchCached = mode == "search_cache" && trace.searchAttempts == 0
+		case "source_extract":
+			extractions++
 		case "source_transfer":
 			transfers++
 			if ok && sourceBytes == 0 {
@@ -533,6 +535,10 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			switch stage {
 			case "search_lookup":
 				lines = append(lines, locale.Text("perf_search_attempts", lang)+" · "+strconv.FormatInt(trace.searchAttempts, 10))
+			case "source_extract":
+				if extractions == 1 {
+					lines = append(lines, perfSubstages(lang, stage, elapsed)...)
+				}
 			case "source_transfer", "source_postprocess":
 				if transfers == 1 {
 					lines = append(lines, perfSubstages(lang, stage, elapsed)...)
@@ -569,7 +575,10 @@ func (s streamProperties) describe(lang string, input, output int64, elapsed map
 
 func perfSubstages(lang, stage string, elapsed map[string]time.Duration) []string {
 	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_remaining"}
-	if stage == "source_postprocess" {
+	switch stage {
+	case "source_extract":
+		names = []string{"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets"}
+	case "source_postprocess":
 		names = []string{"mp3_finish", "audio_extract", "audio_tags", "cover_embed"}
 	}
 	var lines []string

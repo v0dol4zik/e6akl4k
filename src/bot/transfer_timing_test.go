@@ -91,7 +91,11 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 	op.searchAttempts.Store(2)
 	ctx := withMediaOperation(t.Context(), op)
 	logMediaElapsed(ctx, "search_lookup", "youtube", 3*time.Second, 0, true)
-	e := newDownloadEvents(ctx, nil)
+	e := newDownloadEvents(ctx, []string{"--print", extractMetadataTemplate})
+	e.preparedAt = time.Now().Add(-1200 * time.Millisecond)
+	e.preparation.mark("ready", e.preparedAt.Add(350*time.Millisecond))
+	e.preparation.mark("metadata", e.preparedAt.Add(900*time.Millisecond))
+	e.preparation.mark("selected", e.preparedAt.Add(920*time.Millisecond))
 	emit := func(event string) { e.event(mediaEventPrefix + event) }
 	emit("transfer")
 	e.transferAt = time.Now().Add(-4340 * time.Millisecond)
@@ -123,8 +127,8 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 		return report[0].text
 	}
 	for lang, want := range map[string][]string{
-		"en": {"search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
-		"ru": {"попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
+		"en": {"yt-dlp startup · 350ms", "source metadata · 550ms", "format selection · 20ms", "file and cover preparation", "search attempts · 2", "6:00 · opus · 4.0", "output file · 9.0", "60.0×", "availability delay (estimated) · 4s", "time to first block · 270ms", "after first block · 70ms", "MP3 completion", "MP3 format check · 50ms", "writing metadata · 85ms", "embedding cover · 120ms"},
+		"ru": {"запуск yt-dlp · 350ms", "получение данных источника · 550ms", "выбор формата · 20ms", "подготовка файлов и обложки", "попыток поиска · 2", "исходник · 6:00 · opus", "готовый файл · 9.0", "60.0×", "до первого блока · 270ms", "после первого блока · 70ms", "проверка формата MP3 · 50ms", "запись метаданных · 85ms", "встраивание обложки · 120ms"},
 	} {
 		text := show(lang)
 		for _, token := range want {
@@ -132,6 +136,15 @@ func TestLastPerfDownloadDetails(t *testing.T) {
 				t.Errorf("missing %q in %s", token, text)
 			}
 		}
+	}
+	// The parent sums all attempts. The breakdown of just one of them
+	// would incorrectly attribute a failed extraction to the successful one.
+	logMediaElapsed(ctx, "source_extract", "youtube", 700*time.Millisecond, 0, false)
+	logMediaElapsed(ctx, "source_extract", "youtube", time.Second, 0, true)
+	logMediaElapsed(ctx, "extract_startup", "youtube", 300*time.Millisecond, 0, true)
+	a.finishMedia(ctx, 10, "youtube", true)
+	if report := show("en"); strings.Contains(report, "yt-dlp startup") || !strings.Contains(report, "source preparation · 1.7s") {
+		t.Fatal(report)
 	}
 	// A cached second selection on the same keyboard must not inherit details.
 	next := op.branch()
@@ -160,5 +173,47 @@ case "$target" in *extra) echo '{"entries":[]}'; exit 0;; esac`)
 		if got := op.branch().searchAttempts.Load(); got != want || calls() != 4 {
 			t.Fatalf("got %d attempts, %d calls, want %d attempts", got, calls(), want)
 		}
+	}
+}
+
+func TestExtractTimingMarkers(t *testing.T) {
+	for _, tc := range []struct {
+		name, events string
+		optIn        bool
+		want         string
+	}{
+		{"processor", "ready metadata selected", true, "extract_startup extract_metadata extract_selection extract_assets"},
+		{"no processor", "metadata selected", true, "extract_to_metadata extract_selection extract_assets"},
+		{"other download", "ready metadata selected", false, ""},
+		{"incomplete", "ready metadata", true, ""},
+		{"out of order", "selected metadata selected", true, ""},
+		{"late startup", "metadata ready selected", true, ""},
+		{"duplicate", "ready metadata metadata selected", true, ""},
+		{"unexpected data", "ready metadata:sensitive selected", true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := captureTimings(t)
+			var args []string
+			if tc.optIn {
+				args = []string{"--print", extractMetadataTemplate}
+			}
+			e := newDownloadEvents(t.Context(), args)
+			out := e.stream()
+			for _, marker := range strings.Fields(tc.events + " transfer ready metadata selected") {
+				_, _ = out.Write([]byte(mediaEventPrefix + marker[:2]))
+				_, _ = out.Write([]byte(marker[2:] + "\n"))
+			}
+			out.close()
+			if len(r.samples) == 0 || (<-r.samples).Stage != "source_extract" {
+				t.Fatal("missing parent stage")
+			}
+			var names []string
+			for len(r.samples) > 0 {
+				names = append(names, (<-r.samples).Stage)
+			}
+			if strings.Join(names, " ") != tc.want {
+				t.Fatalf("got %v, want %s", names, tc.want)
+			}
+		})
 	}
 }

@@ -11,6 +11,45 @@ import (
 // arbitrary provider labels, or the underlying media URL in the report.
 const streamInfoTemplate = "before_dl:" + mediaEventPrefix + "stream:%(available_at)j:%(acodec)j"
 
+// These fixed stdout markers carry no input data. pre_process runs after
+// extraction, video after format selection, and before_dl after thumbnail IO.
+const extractMetadataTemplate = "pre_process:" + mediaEventPrefix + "metadata"
+
+type extractTiming struct {
+	ready, metadata, selected time.Time
+	invalid                   bool
+}
+
+func (t *extractTiming) mark(event string, now time.Time) {
+	switch {
+	case event == "ready" && t.ready.IsZero() && t.metadata.IsZero():
+		t.ready = now
+	case event == "metadata" && t.metadata.IsZero():
+		t.metadata = now
+	case event == "selected" && !t.metadata.IsZero() && t.selected.IsZero():
+		t.selected = now
+	default:
+		t.invalid = true // Do not mix duplicate or out-of-order selections.
+	}
+}
+
+func (e *downloadEvents) extractDetails() {
+	t := e.preparation
+	if t == nil || t.invalid || t.selected.IsZero() {
+		return
+	}
+	// Only the embedded MP3 processors emit a startup marker. Don't add a
+	// mandatory plugin to other formats or call the combined time network IO.
+	if t.ready.IsZero() {
+		e.elapsed("extract_to_metadata", t.metadata.Sub(e.preparedAt), 0)
+	} else {
+		e.elapsed("extract_startup", t.ready.Sub(e.preparedAt), 0)
+		e.elapsed("extract_metadata", t.metadata.Sub(t.ready), 0)
+	}
+	e.elapsed("extract_selection", t.selected.Sub(t.metadata), 0)
+	e.elapsed("extract_assets", e.transferAt.Sub(t.selected), 0)
+}
+
 type streamProperties struct {
 	seconds int
 	codec   string

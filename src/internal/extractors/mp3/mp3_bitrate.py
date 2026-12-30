@@ -6,9 +6,11 @@ from yt_dlp.utils import PostProcessingError, int_or_none, prepend_extension, re
 
 
 class MusicBotMP3BitratePP(FFmpegPostProcessor):
-    def __init__(self, downloader=None, bitrate=None):
+    def __init__(self, downloader=None, bitrate=None, timing=None):
         super().__init__(downloader)
         self.bitrate = int(bitrate)
+        if timing == '1':
+            downloader.to_stdout('__MUSICBOT_EVENT__/ready')
 
     def _probe_audio(self, path):
         try:
