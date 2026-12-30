@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"musicbot/src/internal/queue"
@@ -34,6 +35,10 @@ func (a *app) windowedTracks(ctx context.Context, count, width, window int, prep
 	for i := range window {
 		jobs <- i
 	}
+	// A worker may have dequeued an earlier position but not started it
+	// yet. Keep those positions deliverable even after a later rejection.
+	var stopAt atomic.Int64
+	stopAt.Store(int64(count))
 	var workers sync.WaitGroup
 	for range width {
 		workers.Go(func() {
@@ -42,19 +47,14 @@ func (a *app) windowedTracks(ctx context.Context, count, width, window int, prep
 				case <-ctx.Done():
 					return
 				case i, ok := <-jobs:
-					if !ok {
-						return
-					}
-					if ctx.Err() != nil {
+					if !ok || ctx.Err() != nil || int64(i) >= stopAt.Load() {
 						return
 					}
 					track := prepare(ctx, i)
-					ready[i] <- track
-					// Queue rejection ends the request. Don't take another job
-					// while the consumer is still handling earlier positions.
 					if errors.Is(track.err, queue.ErrFull) {
-						return
+						stopAt.CompareAndSwap(int64(count), int64(i))
 					}
+					ready[i] <- track
 				}
 			}
 		})

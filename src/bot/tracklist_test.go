@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"musicbot/src/internal/locale"
 	"musicbot/src/internal/queue"
@@ -153,6 +154,73 @@ func TestTracklistStopsOnDownloadQueueRejection(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Hold a shared search until the test releases its result. The tracklist
+// joins this flight just as it would join another request's ongoing search.
+func holdTracklistLookup(t *testing.T, a *app, title string) chan struct{} {
+	t.Helper()
+	release := make(chan struct{})
+	go func() {
+		_, _ = a.searches.flights.doContext(t.Context(), searchKey(title), func(context.Context) (searchResult, error) {
+			<-release
+			return searchResult{cached: true, page: searchPage{videos: []searchVideo{{id: title, title: title}}}}, nil
+		})
+	}()
+	synctest.Wait()
+	return release
+}
+
+func TestTracklistRejectionStopsOtherWorkers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newBatchHarness(t)
+		a, ctx := h.app, t.Context()
+		a.cfg.DownloadWorkers = 2
+		a.downloads = queue.NewGate(2, 0)
+		for range 2 {
+			_, release, err := a.downloads.Acquire(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+		}
+		tracks := make([]exportTrack, 35)
+		for i := range tracks {
+			id := fmt.Sprintf("clip%07d", i+1)
+			tracks[i].Title = id
+			a.searches.put(searchKey(id), searchPage{videos: []searchVideo{{id: id, title: id}}})
+			if i != 2 {
+				cacheTrack(t, h.state, id, id)
+			}
+		}
+		third := holdTracklistLookup(t, a, tracks[2].Title)
+		fourth := holdTracklistLookup(t, a, tracks[3].Title)
+		send := make(chan struct{})
+		h.onSendAudio = func() { <-send }
+		p := pendingURL{Delivery: "individual", Preview: mediaPreview{IsPlaylist: true, TrackCount: len(tracks), Tracks: tracks, Extractor: tracklistExtractor}}
+		reporter := &statusReporter{ctx: ctx, updates: make(chan string, len(tracks))}
+		var report deliveryReport
+		var err error
+		go func() {
+			report, err = a.downloadAndSendPlaylistBatches(ctx, 10, p, "mp3", "320", "en", nil, reporter)
+		}()
+		synctest.Wait()
+		close(third) // The first uncached track cannot enter the download queue.
+		synctest.Wait()
+		if got := h.counter(t, "queue_rejected"); got != 1 {
+			t.Errorf("queue_rejected=%d, want 1", got)
+		}
+		close(fourth) // A cache hit must not let this worker start position 5.
+		synctest.Wait()
+		if got := len(reporter.updates); got != 4 {
+			t.Errorf("started %d track searches during blocked delivery, want 4", got)
+		}
+		close(send)
+		synctest.Wait()
+		if !errors.Is(err, queue.ErrFull) || report.Delivered != 2 || report.Failed != 0 || h.count("sendAudio", h.snapshot()) != 2 {
+			t.Fatalf("report=%+v err=%v", report, err)
+		}
+	})
 }
 
 func TestTracklistLookupRejectionAllowsRetry(t *testing.T) {
