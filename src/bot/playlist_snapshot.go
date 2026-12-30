@@ -10,6 +10,7 @@ import (
 type playlistTrack struct {
 	ID, Title, Artist string
 	Seconds           int
+	zipReusable       bool // transient; never trust a persisted receipt as a fresh preview
 }
 
 // A snapshot fixes the user's selected positions even if YouTube edits the
@@ -28,6 +29,10 @@ func youtubePlaylistSnapshot(rawURL string, info *mediaInfo) []playlistTrack {
 		tracks[i] = playlistTrack{Title: title, Artist: artist, Seconds: int(entry.Duration)}
 		if singleYouTubeID("https://youtu.be/"+entry.ID) == entry.ID && entry.ID != "" {
 			tracks[i].ID = entry.ID
+			tracks[i].zipReusable = (info.Availability == "" || info.Availability == "public") &&
+				tracks[i].Seconds > 0 && !entry.IsLive &&
+				(entry.LiveStatus == "" || entry.LiveStatus == "not_live" || entry.LiveStatus == "was_live") &&
+				(entry.Availability == "" || entry.Availability == "public")
 		}
 	}
 	return tracks

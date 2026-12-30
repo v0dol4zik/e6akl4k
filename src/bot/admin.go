@@ -532,6 +532,8 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		stages = append(stages, "dispatch_queue", "lookup_queue", "voice_recognition", "search_lookup", "download_queue", "source_probe", "source_extract", "source_transfer", "mp3_overlap", "source_postprocess", "telegram_upload", "telegram_file_id_send")
 	} else if _, album := elapsed["zip_prepare"]; album {
 		stages = append(stages, "zip_prepare", "zip_pack", "telegram_upload")
+	} else {
+		stages = append(stages, "zip_file_id_send")
 	}
 	for _, stage := range stages {
 		if d, ok := elapsed[stage]; ok {

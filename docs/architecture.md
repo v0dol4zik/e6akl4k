@@ -74,6 +74,7 @@ Application files are relative to `src/bot/` in the table below; shared modules 
 | `inline_handlers.go` | Inline answers, downloads, and editing the sent message into audio. |
 | `newgrounds.go`, `src/internal/extractors/newgrounds/newgrounds_extractor.py` | Direct audio extraction for current Newgrounds pages, bounded browser proofs, and isolated plugin/cookie files. |
 | `downloader.go` | `yt-dlp`, metadata, playlist ranges, and output files. |
+| `album_zip_cache.go` | Optional in-memory reuse of one confirmed YouTube ZIP document by the same private recipient; does not cache individual tracks. |
 | `archive.go` | ZIP creation and splitting; each track is deleted as soon as it is packed. |
 | `disk_budget.go` | Disk reservations for playlist batches and the byte-based ZIP batch size. |
 | `health.go` | `/healthz`, Docker readiness (`/readyz`), `/metrics`, and disk monitoring. |

@@ -13,6 +13,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 ### Performance
 
 - Prepare YouTube playlist ZIPs that fit in a single batch with bounded per-track workers, including exact local cache hits. Keep the requested archive even if fewer than 11 tracks are available. Show preparation, local copies, packaging and upload separately in `/perf last`.
+- Optionally resend a complete YouTube playlist ZIP by Telegram file ID for the same private recipient and exact selection. Forget it on history clear or restart (`ALBUM_ZIP_CACHE=false` by default).
 - Optionally reuse exact YouTube files via the local Bot API for ZIP archives. Use the regular download queue and package only size-checked private copies (`LOCAL_ZIP_CACHE=false` by default).
 - Coalesce concurrent previews of identical SoundCloud short links. Resolve later visits again and keep different query strings separate.
 - Offer optional private exact-title matches from the sender’s own recent YouTube downloads. Keep full search available and shared search pages independent (`HISTORY_SEARCH=false` by default).
