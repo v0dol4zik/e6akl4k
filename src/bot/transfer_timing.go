@@ -133,7 +133,7 @@ func (e *downloadEvents) processorDetails(raw string) {
 			return
 		}
 		e.timing.cover = d
-	case "mp3_finish", "audio_extract", "audio_tags", "cover_embed", "mp3_encode":
+	case "cover_async", "tags_cover", "mp3_finish", "audio_extract", "audio_tags", "cover_embed", "mp3_encode":
 		if e.postAt.IsZero() {
 			return
 		}

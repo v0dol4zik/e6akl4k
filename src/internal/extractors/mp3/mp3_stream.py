@@ -8,12 +8,15 @@ import threading
 import time
 from contextlib import ExitStack, suppress
 
-from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
-from yt_dlp.utils import PostProcessingError, replace_extension
+from yt_dlp.postprocessor import (
+    EmbedThumbnailPP, FFmpegExtractAudioPP, FFmpegMetadataPP, FFmpegPostProcessor,
+    FFmpegThumbnailsConvertorPP, PostProcessor,
+)
+from yt_dlp.utils import PostProcessingError, prepend_extension, replace_extension
 
 
 class MusicBotMP3StreamPP(FFmpegPostProcessor):
-    """Speculative only: leave ExtractAudio, metadata and artwork in the PP chain."""
+    """Single YouTube MP3 BEST. Use stock processors for every unsupported case."""
 
     def __init__(self, downloader, split=None):
         super().__init__(downloader)
@@ -27,6 +30,10 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
         downloader.add_postprocessor_hook(self._postprocess)
         downloader.add_progress_hook(self._progress)
         downloader.add_close_hook(self._discard)
+        downloader.params['final_ext'] = 'mp3'
+        self.cover = _PrepareCoverPP(downloader)
+        downloader.add_post_processor(self.cover, when='before_dl')
+        downloader.add_close_hook(self.cover.close)
         # Single YouTube downloads only. Construction precedes extraction.
         downloader.to_stdout('__MUSICBOT_EVENT__/ready')
 
@@ -34,7 +41,6 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
     # Stick to a closed set of names. Never print the hook's info_dict.
     _stages = {
         'ThumbnailsConvertor': 'cover_convert',
-        'MusicBotMP3Stream': 'mp3_finish',
         'ExtractAudio': 'audio_extract',
         'Metadata': 'audio_tags',
         'EmbedThumbnail': 'cover_embed',
@@ -145,6 +151,51 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
                 os.remove(self.temp)
 
     def run(self, info):
+        started = time.monotonic()
+        remove, info = self._finish_encode(info)
+        self._timing('mp3_finish', started)
+        if not remove:
+            info = self._downloader.run_pp(FFmpegExtractAudioPP(
+                self._downloader, preferredcodec='mp3', preferredquality='0'), info)
+        info = self.cover.finish(info)
+        metadata = FFmpegMetadataPP(self._downloader)
+        started = time.monotonic()
+        cover = self._mux(info, metadata)
+        if cover:
+            self._timing('tags_cover', started)
+            return [*remove, cover], info
+        info = self._downloader.run_pp(metadata, info)
+        info = self._downloader.run_pp(EmbedThumbnailPP(self._downloader), info)
+        return remove, info
+
+    def _timing(self, name, started):
+        ms = int((time.monotonic() - started) * 1000)
+        self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:{name}:{ms}')
+
+    def _mux(self, info, metadata):
+        # Preserve yt-dlp's mappings, including track/artist overrides. Chapters
+        # require a separate ffmetadata input; leave those to the stock chain.
+        covers = _cover_files(info)
+        if (info['ext'] != 'mp3' or info.get('chapters') or len(covers) != 1
+                or not covers[0].lower().endswith(('.jpg', '.jpeg'))):
+            return None
+        audio, cover = info['filepath'], covers[0]
+        temp = prepend_extension(audio, 'artwork')
+        try:
+            opts = ['-map', '0:a:0', '-map', '1:v:0', '-c', 'copy', '-id3v2_version', '3']
+            for option in metadata._get_metadata_opts(info):
+                opts.extend(option)
+            opts.extend(['-metadata:s:v', 'title=Album cover', '-metadata:s:v', 'comment=Cover (front)'])
+            self.run_ffmpeg_multiple_files([audio, cover], temp, opts)
+            os.replace(temp, audio)
+            return cover
+        except (PostProcessingError, OSError, AttributeError, TypeError, ValueError):
+            return None
+        finally:
+            with suppress(OSError):
+                os.remove(temp)
+
+    def _finish_encode(self, info):
         if self.worker is None:
             return [], info
         try:
@@ -178,3 +229,56 @@ class MusicBotMP3StreamPP(FFmpegPostProcessor):
             self._downloader.to_stdout('__MUSICBOT_EVENT__/split')
         self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:mp3_encode:{self.encode_ms}')
         return [self.source], info
+
+
+def _cover_files(info):
+    return [t['filepath'] for t in info.get('thumbnails') or [] if t.get('filepath')]
+
+
+class _PrepareCoverPP(PostProcessor):
+    """Speculate only on a downloaded WebP. Never alter the site's wait."""
+
+    def __init__(self, downloader):
+        super().__init__(downloader)
+        self.converter = FFmpegThumbnailsConvertorPP(downloader, format='jpg')
+        self.worker = self.converted = None
+
+    def run(self, info):
+        files = _cover_files(info)
+        at = info.get('available_at')
+        if (len(files) == 1 and files[0].lower().endswith('.webp')
+                and isinstance(at, (int, float)) and at > int(time.time())):
+            self.original = files[0]
+            self.worker = threading.Thread(target=self._convert, daemon=True)
+            try:
+                self.worker.start()
+                return [], info
+            except RuntimeError:
+                self.worker = None
+        return self.converter.run(info)
+
+    def _convert(self):
+        # Do not mutate yt-dlp's info dict or move/delete files from this thread.
+        started = time.monotonic()
+        with suppress(PostProcessingError, OSError):
+            self.converted = self.converter.convert_thumbnail(self.original, 'jpg')
+            self.ms = int((time.monotonic() - started) * 1000)
+
+    def close(self):
+        if self.worker is not None:
+            self.worker.join()
+            self.worker = None
+
+    def finish(self, info):
+        if self.worker is None:
+            return info
+        self.close()
+        if not self.converted:
+            return self._downloader.run_pp(self.converter, info)
+        for thumb in info.get('thumbnails') or []:
+            if thumb.get('filepath') == self.original:
+                thumb['filepath'] = self.converted
+                self._delete_downloaded_files(self.original, info=info)
+                self._downloader.to_stdout(f'__MUSICBOT_EVENT__/pp:cover_async:{self.ms}')
+                break
+        return info

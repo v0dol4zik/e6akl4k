@@ -199,6 +199,8 @@ var texts = map[string]map[string]string{
 	"perf_mp3_encode":                {"ru": "скорость кодирования MP3", "en": "MP3 encoding speed"},
 	"perf_transfer_setup":            {"ru": "до старта загрузчика", "en": "before downloader start"},
 	"perf_transfer_availability":     {"ru": "ожидание доступности (оценка)", "en": "availability delay (estimated)"},
+	"perf_tags_cover":                {"ru": "запись тегов и обложки", "en": "tags and artwork mux"},
+	"perf_cover_async":               {"ru": "фоновая конвертация обложки", "en": "background cover conversion"},
 	"perf_cover_convert":             {"ru": "конвертация обложки", "en": "cover conversion"},
 	"perf_transfer_first_block":      {"ru": "до первого блока", "en": "time to first block"},
 	"perf_transfer_remaining":        {"ru": "после первого блока", "en": "after first block"},

@@ -858,7 +858,7 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		if err := os.WriteFile(filepath.Join(path, name), payload, 0o600); err != nil {
 			return "", err
 		}
-		// Run before ExtractAudio: it skips a finished MP3 or handles the original as usual.
+		// One plugin directory per invocation, including any route retries.
 		postprocessorArgs = []string{"--plugin-dirs", dir, "--use-postprocessor", processor}
 	}
 	template := "after_move:%(.{id,title,track,artist,uploader,channel,duration,duration_string,filepath,ext,playlist_index,extractor,extractor_key,webpage_url})j"
@@ -878,19 +878,26 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			"--sleep-interval", "0",
 			"--paths", sessionDir,
 			"--output", "%(autonumber)06d_%(id)s.%(ext)s",
-			"--embed-metadata",
 			"--force-overwrites",
 			"--print-to-file", template, manifest,
 			"--print-to-file", "before_dl:%(playlist_index)s", progressFile,
 		)
 		vkTarget, vk := parseVKMusicURL(url)
 		vkSingle := !playlist && vk && !vkTarget.Playlist
-		if !vkSingle || format != "mp3" {
-			args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
+		if streamMP3 {
+			// The stream plugin runs the stock processors itself on fallback.
+			args = append(args, "--write-thumbnail")
+		} else {
+			args = append(args, "--embed-metadata")
+			if !vkSingle || format != "mp3" {
+				args = append(args, "--embed-thumbnail", "--convert-thumbnails", "jpg")
+			}
 		}
 		if !vkMP3 {
 			args = append(args, postprocessorArgs...)
-			args = append(args, "--extract-audio")
+			if !streamMP3 {
+				args = append(args, "--extract-audio")
+			}
 			args = append(args, audioFormatArgs(format, quality)...)
 			if format == "m4a" {
 				// Prefer the m4a/AAC rendition so ExtractAudio remuxes without re-encoding.

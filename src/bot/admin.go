@@ -577,12 +577,12 @@ func (s streamProperties) describe(lang string, input, output int64, elapsed map
 }
 
 func perfSubstages(lang, stage string, elapsed map[string]time.Duration) []string {
-	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_remaining"}
+	names := []string{"transfer_setup", "cover_convert", "transfer_availability", "transfer_first_block", "transfer_remaining", "cover_async"}
 	switch stage {
 	case "source_extract":
 		names = []string{"extract_startup", "extract_metadata", "extract_to_metadata", "extract_selection", "extract_assets"}
 	case "source_postprocess":
-		names = []string{"mp3_finish", "audio_extract", "audio_tags", "cover_embed"}
+		names = []string{"mp3_finish", "audio_extract", "tags_cover", "audio_tags", "cover_embed"}
 	}
 	var lines []string
 	for _, name := range names {
