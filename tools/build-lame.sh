@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the optional, dynamically loaded MP3 BEST encoder. No system install.
+# Build the optional, dynamically loaded streaming MP3 encoder. No system install.
 set -euo pipefail
 export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH=1508025600
 umask 022

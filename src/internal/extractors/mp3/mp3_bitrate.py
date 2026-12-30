@@ -25,6 +25,10 @@ class MusicBotMP3BitratePP(FFmpegPostProcessor):
     def _matches_bitrate(self, stream):
         return stream.get('codec_name') == 'mp3' and int_or_none(stream.get('bit_rate')) == self.bitrate * 1000
 
+    def verify_output(self, container, stream):
+        if container != 'mp3' or not self._matches_bitrate(stream):
+            raise PostProcessingError(f'Could not verify MP3 at {self.bitrate} kbps')
+
     def run(self, info):
         source = info['filepath']
         destination = replace_extension(source, 'mp3', info['ext'])
@@ -48,9 +52,7 @@ class MusicBotMP3BitratePP(FFmpegPostProcessor):
         temp = prepend_extension(destination, 'bitrate')
         try:
             self.run_ffmpeg(source, temp, opts)
-            container, stream = self._probe_audio(temp)
-            if container != 'mp3' or not self._matches_bitrate(stream):
-                raise PostProcessingError(f'Could not verify MP3 at {self.bitrate} kbps')
+            self.verify_output(*self._probe_audio(temp))
             os.replace(temp, destination)
         finally:
             with suppress(FileNotFoundError):

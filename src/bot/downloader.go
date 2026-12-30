@@ -844,17 +844,9 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 	vkMP3 := vkFixedMP3(url, format, quality)
 	var postprocessorArgs []string
 	singleYouTube := !playlist && singleYouTubeID(url) != ""
-	streamMP3 := d.youtubeMP3Stream && singleYouTube && format == "mp3" && quality == "best"
-	if streamMP3 || !vkMP3 && constantBitrate(format, quality) {
-		name, payload, processor := "mp3_bitrate.py", extractors.MP3Bitrate, "MusicBotMP3Bitrate:bitrate="+quality
-		if streamMP3 {
-			name, payload, processor = "mp3_stream.py", extractors.MP3Stream, "MusicBotMP3Stream"
-			if d.canSplitMP3 != nil && d.canSplitMP3() {
-				processor += ":split=1"
-			}
-		} else if singleYouTube {
-			processor += ";timing=1"
-		}
+	fixedMP3 := !vkMP3 && constantBitrate(format, quality)
+	streamMP3 := d.youtubeMP3Stream && singleYouTube && format == "mp3" && (quality == "best" || fixedMP3)
+	if streamMP3 || fixedMP3 {
 		dir, err := os.MkdirTemp(d.downloadDir, ".mp3-processor-*")
 		if err != nil {
 			return "", err
@@ -864,8 +856,28 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			return "", err
 		}
-		if err := os.WriteFile(filepath.Join(path, name), payload, 0o600); err != nil {
-			return "", err
+		processor := "MusicBotMP3Bitrate"
+		var options []string
+		if fixedMP3 {
+			// The stream processor also needs the file-based encoder for fallback.
+			if err := os.WriteFile(filepath.Join(path, "mp3_bitrate.py"), extractors.MP3Bitrate, 0o600); err != nil {
+				return "", err
+			}
+			options = append(options, "bitrate="+quality)
+		}
+		if streamMP3 {
+			if err := os.WriteFile(filepath.Join(path, "mp3_stream.py"), extractors.MP3Stream, 0o600); err != nil {
+				return "", err
+			}
+			processor = "MusicBotMP3Stream"
+			if d.canSplitMP3 != nil && d.canSplitMP3() {
+				options = append(options, "split=1")
+			}
+		} else if singleYouTube {
+			options = append(options, "timing=1")
+		}
+		if len(options) > 0 {
+			processor += ":" + strings.Join(options, ";")
 		}
 		// One plugin directory per invocation, including any route retries.
 		postprocessorArgs = []string{"--plugin-dirs", dir}
@@ -900,8 +912,13 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 		vkTarget, vk := parseVKMusicURL(url)
 		vkSingle := !playlist && vk && !vkTarget.Playlist
 		if streamMP3 {
-			// The stream plugin runs the stock processors itself on fallback.
+			// The stream plugin runs the file-based processors itself on fallback.
 			args = append(args, "--write-thumbnail")
+			if fixedMP3 {
+				// Keep the first progress report at 1 KiB and avoid waiting
+				// for multi-MiB reads before feeding the encoder.
+				args = append(args, "--no-resize-buffer")
+			}
 		} else {
 			args = append(args, "--embed-metadata")
 			if !vkSingle || format != "mp3" {
