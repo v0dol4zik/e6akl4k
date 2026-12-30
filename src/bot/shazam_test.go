@@ -210,14 +210,20 @@ func TestShazamRecognizerDecodesAndBoundsOggVoice(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "python")
 	script := "#!" + python + `
 import json, os, sys, wave
-with wave.open(sys.argv[-2], "rb") as audio:
-    assert audio.getnchannels() == 1
-    assert audio.getframerate() == 16000
-    assert audio.getsampwidth() == 2
-    assert 0 < audio.getnframes() <= 12 * 16000
-    with open(os.path.join(os.path.dirname(sys.argv[-2]), "frames.log"), "a") as log:
-        log.write(str(audio.getnframes()) + "\n")
-print(json.dumps({"status": "ok", "title": "Track", "artist": "Artist"}))
+path = sys.argv[3]
+while True:
+    with wave.open(path, "rb") as audio:
+        assert audio.getnchannels() == 1
+        assert audio.getframerate() == 16000
+        assert audio.getsampwidth() == 2
+        assert 0 < audio.getnframes() <= 12 * 16000
+        with open(os.path.join(os.path.dirname(path), "frames.log"), "a") as log:
+            log.write(str(os.getpid()) + "\n")
+    print(json.dumps({"status": "ok", "title": "Track", "artist": "Artist"}), flush=True)
+    line = sys.stdin.readline()
+    if not line:
+        break
+    path = json.loads(line)
 `
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -228,7 +234,73 @@ print(json.dumps({"status": "ok", "title": "Track", "artist": "Artist"}))
 		t.Fatalf("real voice decoding failed: track=%#v err=%v", got, err)
 	}
 	frames, err := os.ReadFile(filepath.Join(filepath.Dir(path), "frames.log"))
-	if err != nil || len(strings.Split(strings.TrimSpace(string(frames)), "\n")) != 2 {
+	pids := strings.Fields(string(frames))
+	if err != nil || len(pids) != 2 || pids[0] != pids[1] {
 		t.Fatalf("recognition did not stop after two agreeing windows: %q err=%v", frames, err)
+	}
+}
+
+func TestShazamSessionReusesClientUntilNormalizedRetry(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("Python is not installed")
+	}
+	dir := t.TempDir()
+	stub := `import sys, types, os
+sys.modules['aiohttp_retry'] = types.SimpleNamespace(ExponentialRetry=lambda **kwargs: None)
+def log(event):
+    with open(os.environ['TEST_LOG'], 'a') as f:
+        print(event, file=f)
+class HTTPClient:
+    def __init__(self, **kw): log('client')
+    async def close(self): log('closed')
+class Shazam:
+    def __init__(self, http_client): log('shazam')
+    async def recognize(self, path, max_skew):
+        log(os.path.basename(path))
+        if 'normalized' in path:
+            return {'track': {'title': 'Quiet'}}
+        if 'segment-a' in path:
+            raise TimeoutError('no response')
+        return {}
+    async def close(self): log('done')
+sys.modules['shazamio'] = sys.modules['__main__']
+script = sys.argv[2]
+sys.argv = sys.argv[2:]
+exec(script, {'__name__': '__main__'})
+`
+	bin := filepath.Join(t.TempDir(), "python")
+	if err := os.WriteFile(bin, []byte("#!"+python+"\n"+stub), 0700); err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(t.TempDir(), "log")
+	t.Setenv("TEST_LOG", log)
+	input := filepath.Join(t.TempDir(), "input.wav")
+	samples := make([]int16, 40*recognitionSampleRate)
+	for i := range samples {
+		samples[i] = 100
+		if i >= 35*recognitionSampleRate {
+			samples[i] = 500
+		}
+	}
+	if err := writeRecognitionWAV(input, samples); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_WAV", input)
+	ffmpeg := recognitionTestBin(t, "ffmpeg", `for arg in "$@"; do output="$arg"; done
+cp "$TEST_WAV" "$output"`)
+	r := &shazamRecognizer{python: bin, ffmpeg: ffmpeg}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	track, err := r.recognize(ctx, filepath.Join(dir, "voice"))
+	if err != nil || track.Title != "Quiet" {
+		t.Fatalf("got %+v, %v", track, err)
+	}
+	want := "client shazam segment-a.wav segment-b.wav segment-c.wav segment-normalized.wav done closed"
+	if got := strings.Join(strings.Fields(string(mustReadFile(t, log))), " "); got != want {
+		t.Fatalf("calls %s", got)
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatalf("residual recordings: %v, %v", files, err)
 	}
 }
