@@ -120,6 +120,11 @@ func (e *downloadEvents) event(line string) {
 		e.stage("source_transfer", e.transferAt, e.size, true)
 		e.transferAt = time.Time{}
 		e.postAt = time.Now()
+	case strings.HasPrefix(event, "mp3_overlap:") && !e.postAt.IsZero():
+		ms, err := strconv.ParseInt(strings.TrimPrefix(event, "mp3_overlap:"), 10, 64)
+		if err == nil && ms >= 0 && ms < 24*time.Hour.Milliseconds() {
+			logMediaElapsed(e.ctx, "mp3_overlap", e.source, time.Duration(ms)*time.Millisecond, 0, true, "format", e.format, "quality", e.quality)
+		}
 	case event == "complete":
 		e.stage("source_postprocess", e.postAt, 0, true)
 		e.postAt = time.Time{}

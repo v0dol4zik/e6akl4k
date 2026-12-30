@@ -275,3 +275,19 @@ func TestErrorReportDM(t *testing.T) {
 		}
 	}
 }
+
+func TestYouTubeMP3StreamSwitch(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "test")
+	for _, tc := range []struct {
+		value          string
+		enabled, valid bool
+	}{
+		{"", true, true}, {"false", false, true}, {"true", true, true}, {"bad", false, false},
+	} {
+		t.Setenv("YOUTUBE_MP3_STREAM", tc.value)
+		cfg, err := Load()
+		if (err == nil) != tc.valid || cfg.YouTubeMP3Stream != tc.enabled {
+			t.Fatalf("%q: enabled=%v err=%v", tc.value, cfg.YouTubeMP3Stream, err)
+		}
+	}
+}

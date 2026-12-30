@@ -506,7 +506,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	// overstate wall time, so report only milestones for collections.
 	stages := []string{"search_results", "choice_wait", "selection_to_delivery", "request_first_delivery", "first_delivery_processing", "request_total", "request_processing"}
 	if !multi {
-		stages = append(stages, "dispatch_queue", "lookup_queue", "voice_recognition", "search_lookup", "download_queue", "source_probe", "source_extract", "source_transfer", "source_postprocess", "telegram_upload", "telegram_file_id_send")
+		stages = append(stages, "dispatch_queue", "lookup_queue", "voice_recognition", "search_lookup", "download_queue", "source_probe", "source_extract", "source_transfer", "mp3_overlap", "source_postprocess", "telegram_upload", "telegram_file_id_send")
 	}
 	for _, stage := range stages {
 		if d, ok := elapsed[stage]; ok {
