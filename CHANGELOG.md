@@ -12,6 +12,9 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Decode single YouTube WebM/Opus tracks in a separate process for MP3 BEST when the download and archive queues are otherwise idle. Set `YOUTUBE_MP3_SPLIT=false` to keep one process. Optional amd64 builds (`BUILD_FAST_LAME=1`) can include a private LAME 3.100 for x86-64-v3 hosts without replacing the system library.
+- Prepare WebP artwork during existing availability waits. Write MP3 tags and JPEG artwork in one stream-copy pass when possible. Keep the standard processors for chapters and fallbacks.
+- Show HTTP timings for uncached YouTube searches and MP3 extraction in `/perf last`, including cache reads, Deno and PO token calls when observed. Separate response headers from the first data block on unambiguous HTTP transfers.
 - Precompile the pinned yt-dlp release in Docker to reduce startup time for searches and downloads. For single YouTube downloads, `/perf last` now shows startup and metadata retrieval, format selection, and file and cover preparation separately from the transfer.
 - Break down single YouTube transfer and MP3 BEST processing time in `/perf last`. Distinguish estimated availability waits from time to the first data block, and show search attempts, file details and effective streaming encode speed.
 - Overlap single YouTube WebM/Opus downloads with MP3 BEST encoding. Keep the existing quality, cover art and metadata steps, verify the input and MP3 duration, and fall back to processing the finished file. `/perf last` reports the overlap within transfer time.
