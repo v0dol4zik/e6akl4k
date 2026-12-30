@@ -80,6 +80,9 @@ func (r *deliveryReceipt) saveLocked() error {
 func (r *deliveryReceipt) write(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }) error {
+	if r.id == 0 {
+		return nil // In-memory retry without a persisted update.
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -164,6 +167,9 @@ func (a *app) resumeDelivery(u tg.Update, r *deliveryReceipt) (bool, error) {
 		return true, errors.New("invalid delivery option")
 	}
 	p.ExpiresAt = time.Time{}
+	// Acknowledging this update deletes its receipt. Keep the original
+	// positions with the selection in case admission offers a retry.
+	p.confirmed = r.Confirmed
 	key, err := a.storeURL(p)
 	if err != nil {
 		return true, err

@@ -11,6 +11,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 )
 
 func TestProgressFileCanBeReopenedAndReportsBytes(t *testing.T) {
@@ -89,6 +92,75 @@ func TestProgressStopDuringEdit(t *testing.T) {
 				<-reporter.done
 				if attempts != 1 {
 					t.Errorf("progress attempts=%d", attempts)
+				}
+			})
+		})
+	}
+}
+
+func TestTracklistRetryDuringProgressEdit(t *testing.T) {
+	for _, mode := range []string{"clean", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newBatchHarness(t)
+				a := h.app
+				a.downloads = queue.NewGate(1, 0)
+				_, release, err := a.downloads.Acquire(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+				const title = "clip0000001"
+				lookup := holdTracklistLookup(t, a, title)
+				key, err := a.storeURL(pendingURL{ChatID: -20, UserID: 10, Delivery: "individual",
+					Preview: mediaPreview{IsPlaylist: true, Extractor: tracklistExtractor, TrackCount: 1, Tracks: []exportTrack{{Title: title}}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				cb := batchCallback("dl:mp3:320:" + key)
+				cb.Message.Chat.ID, cb.Message.Chat.Type = -20, "supergroup"
+				busy := locale.Text("queue_full", "en")
+				started, unblock := make(chan struct{}), make(chan struct{})
+				var retries int
+				a.bot.Client = handlerClient{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					method, text := filepath.Base(r.URL.Path), r.FormValue("text")
+					switch {
+					case text == busy:
+						retries++
+						want := "editMessageText"
+						if mode == "timeout" {
+							want = "sendMessage"
+						}
+						if method != want || r.FormValue("chat_id") != "-20" || !strings.Contains(r.FormValue("reply_markup"), cb.Data) {
+							t.Errorf("retry via %s to %s, want %s to the original chat with keyboard", method, r.FormValue("chat_id"), want)
+						}
+					case method == "editMessageText" && text != locale.Text("download_starting", "en"):
+						close(started)
+						if mode == "timeout" {
+							<-unblock
+						} else {
+							<-r.Context().Done()
+						}
+					}
+					fmt.Fprint(w, `{"ok":true,"result":{"message_id":1,"chat":{"id":-20,"type":"supergroup"}}}`)
+				})}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					a.handleDownload(cb)
+				}()
+				<-started
+				start := time.Now()
+				close(lookup)
+				<-done
+				close(unblock)
+				synctest.Wait()
+				var want time.Duration
+				if mode == "timeout" {
+					want = cancelFeedbackTimeout
+				}
+				if retries != 1 || time.Since(start) != want {
+					t.Errorf("retry keyboards=%d elapsed=%v, want one after %v", retries, time.Since(start), want)
 				}
 			})
 		})

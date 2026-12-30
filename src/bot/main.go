@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,6 +79,7 @@ func (r *deliveryReport) add(other deliveryReport) {
 type pendingURL struct {
 	feedback   *cacheFeedback // transient; never persisted in delivery receipts
 	operation  *mediaOperation
+	confirmed  map[int]bool // original positions carried across a retry button
 	URL        string
 	ChatID     int64
 	UserID     int64
@@ -625,7 +627,14 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 		return
 	}
 	parent := a.ctx
-	if receipt := a.receiptFor(userID); receipt != nil {
+	receipt := a.receiptFor(userID)
+	if len(pending.confirmed) > 0 {
+		if receipt == nil {
+			receipt = &deliveryReceipt{store: a.store}
+		}
+		receipt.Confirmed = maps.Clone(pending.confirmed)
+	}
+	if receipt != nil {
 		receipt.Pending, receipt.Format, receipt.Quality = pending, format, quality
 		receipt.Pending.Recognition = nil
 		if err := receipt.save(); err != nil {
@@ -712,6 +721,8 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 	stopProgress := func() {
 		if status != nil && reporter.close() == nil {
 			status = nil
+			// A late progress edit can still overwrite the callback message.
+			callback = nil
 		}
 	}
 	defer stopProgress()
@@ -843,6 +854,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			if errors.Is(batchErr, queue.ErrFull) {
 				if report.Delivered == 0 {
 					a.restoreURL(urlKey, pending)
+					stopProgress()
 					showStatus(locale.Text("queue_full", lang), "", formatKeyboard(urlKey, lang))
 				} else {
 					a.sendText(chatID, locale.Text("queue_full", lang), "", nil)

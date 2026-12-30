@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"musicbot/src/internal/queue"
@@ -34,6 +35,10 @@ func (a *app) windowedTracks(ctx context.Context, count, width, window int, prep
 	for i := range window {
 		jobs <- i
 	}
+	// A worker may have dequeued an earlier position but not started it
+	// yet. Keep those positions deliverable even after a later rejection.
+	var stopAt atomic.Int64
+	stopAt.Store(int64(count))
 	var workers sync.WaitGroup
 	for range width {
 		workers.Go(func() {
@@ -42,13 +47,14 @@ func (a *app) windowedTracks(ctx context.Context, count, width, window int, prep
 				case <-ctx.Done():
 					return
 				case i, ok := <-jobs:
-					if !ok {
+					if !ok || ctx.Err() != nil || int64(i) >= stopAt.Load() {
 						return
 					}
-					if ctx.Err() != nil {
-						return
+					track := prepare(ctx, i)
+					if errors.Is(track.err, queue.ErrFull) {
+						stopAt.CompareAndSwap(int64(count), int64(i))
 					}
-					ready[i] <- prepare(ctx, i)
+					ready[i] <- track
 				}
 			}
 		})
@@ -101,7 +107,12 @@ type trackAdmission struct {
 
 func (b *trackAdmission) acquire(ctx context.Context, a *app, queued func(int), rawURL, format, quality string) (func(), error) {
 	started := time.Now()
-	b.once.Do(func() { _, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued) })
+	b.once.Do(func() {
+		_, b.initial, b.err = a.downloads.AcquireNotify(ctx, queued)
+		if errors.Is(b.err, queue.ErrFull) && a.store != nil {
+			a.store.increment(a.ctx, "queue_rejected")
+		}
+	})
 	b.mu.Lock()
 	slot, err := b.initial, b.err
 	b.initial = nil

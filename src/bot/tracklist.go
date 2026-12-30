@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"musicbot/src/internal/locale"
+	"musicbot/src/internal/queue"
 
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 )
@@ -64,6 +65,9 @@ func (a *app) downloadTracklistRangeWithCache(ctx context.Context, tracks []expo
 	var diskErr error
 	width := min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers, a.cfg.LookupWorkers+a.cfg.LookupQueueSize)
 	err := a.windowedTracks(ctx, max(end-start+1, 0), width, playlistBatchTracks, func(ctx context.Context, i int) preparedTrack {
+		if receiptFrom(ctx).sent(start + i) {
+			return preparedTrack{results: []downloadResult{{Position: start + i, Total: last}}}
+		}
 		return a.prepareTracklistPosition(ctx, tracks, start+i, last, format, quality, lang, cache, &admission, reporter)
 	}, func(_ int, track preparedTrack) error {
 		if errors.Is(track.err, errDiskFull) {
@@ -105,7 +109,7 @@ func (a *app) prepareTracklistPosition(ctx context.Context, tracks []exportTrack
 	return preparedTrack{results: []downloadResult{result}, err: err}
 }
 
-// Ordinary source failures name the list entry; disk stops stay typed.
+// Ordinary source failures name the list entry. Queue and disk errors stay typed.
 func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, format, quality, lang string, cache bool, admission *trackAdmission) (downloadResult, error) {
 	line := track.line()
 	failed := downloadResult{Title: track.Title, Artist: track.Artist, DurationSeconds: track.Seconds}
@@ -117,6 +121,9 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	searchCtx, cancel := context.WithTimeout(ctx, tracklistSearchTimeout)
 	candidates, err := a.runRankedLookup(searchCtx, query, track.Seconds)
 	cancel()
+	if errors.Is(err, queue.ErrFull) {
+		return downloadResult{}, err
+	}
 	if err == nil && len(candidates) == 0 {
 		err = errNothingFound
 	}
@@ -149,7 +156,7 @@ func (a *app) prepareTracklistTrack(ctx context.Context, track exportTrack, form
 	})
 	if err != nil || len(results) == 0 {
 		a.downloader.clearSessions(results)
-		if errors.Is(err, errDiskFull) {
+		if errors.Is(err, queue.ErrFull) || errors.Is(err, errDiskFull) {
 			return downloadResult{}, err
 		}
 		if err == nil {
