@@ -156,3 +156,22 @@ func BenchmarkRateLimiterLargeWindow(b *testing.B) {
 		r.Allow(1)
 	}
 }
+
+func TestOptionalSlotNeverQueues(t *testing.T) {
+	g := NewGate(1, 1)
+	first, ok := g.TryAcquire()
+	if !ok {
+		t.Fatal("free slot unavailable")
+	}
+	if _, ok := g.TryAcquire(); ok {
+		t.Fatal("oversubscribed")
+	}
+	if n, w, _ := g.Snapshot(); n != 1 || w != 0 {
+		t.Fatalf("active=%d waiting=%d", n, w)
+	}
+	first()
+	first()
+	if n, _, _ := g.Snapshot(); n != 0 {
+		t.Fatal("leaked slot")
+	}
+}

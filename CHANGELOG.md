@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Prepare a second batch cover only when a spare lookup slot is available. Send covers and report failures in input order.
 - Release the shared download slot before sending a private tag edit. Keep a separate bounded upload slot and the disk reservation through delivery.
 - Reuse the Shazam client within one voice message, retaining early agreement and quiet-recording retries.
 - Optionally deliver the first pair of tracks early for eligible 3–10 track selections (`SHORT_PLAYLIST_STREAM=true`). Preserve album grouping by default.
