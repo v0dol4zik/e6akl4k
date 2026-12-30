@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Optionally deliver the first pair of tracks early for eligible 3–10 track selections (`SHORT_PLAYLIST_STREAM=true`). Preserve album grouping by default.
 - Reserve in-memory probe entries for reusable downloads. YouTube dumps and duplicate refreshes no longer evict other sources.
 - Use lightweight YouTube metadata for eligible links in a batch before format selection. Retain the lookup limit, full probe fallback and delivery order.
 - Limit single YouTube downloads to one minute before first progress across retries and 30 seconds without further data. Leave active transfers and postprocessing alone. Cancel Yandex backoffs promptly and skip retries that cannot fit the request deadline.

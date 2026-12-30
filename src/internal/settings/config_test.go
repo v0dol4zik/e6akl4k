@@ -307,3 +307,14 @@ func TestYouTubeMP3SplitSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestShortPlaylistStreamOptIn(t *testing.T) {
+	t.Setenv("BOT_TOKEN", "test")
+	for _, value := range []string{"", "true", "false", "invalid"} {
+		t.Setenv("SHORT_PLAYLIST_STREAM", value)
+		cfg, err := Load()
+		if (err != nil) != (value == "invalid") || cfg.ShortPlaylistStream != (value == "true") {
+			t.Fatalf("%q: enabled=%v err=%v", value, cfg.ShortPlaylistStream, err)
+		}
+	}
+}

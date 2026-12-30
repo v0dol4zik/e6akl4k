@@ -837,7 +837,7 @@ func (a *app) downloadForActiveUser(userID, chatID int64, urlKey, format, qualit
 			a.sendText(chatID, locale.Text("playlist_size_preflight", lang, "count", strconv.Itoa(len(earlyOversized)), "format", formatName(format, quality), "limit", humanSize(a.fileLimit(), lang)), "", nil)
 		}
 	}
-	if batchedPlaylistDelivery(pending, format, quality) {
+	if batchedPlaylistDelivery(pending, format, quality) || (playlistCount <= playlistBatchTracks && a.streamablePlaylist(pending)) {
 		var report deliveryReport
 		var batchErr error
 		if pending.Delivery == "zip" {
@@ -1016,7 +1016,7 @@ func singleRequest(pending pendingURL) *pendingURL {
 func (a *app) downloadAndSendPlaylistBatches(ctx context.Context, chatID int64, pending pendingURL, format, quality, lang string, status *tgbotapi.Message, reporter *statusReporter) (deliveryReport, error) {
 	var report deliveryReport
 	var err error
-	if streamablePlaylist(pending) {
+	if a.streamablePlaylist(pending) {
 		report, err = a.streamPlaylist(ctx, chatID, pending, format, quality, lang, reporter)
 	} else {
 		report, err = a.downloadPlaylistBatches(ctx, pending, format, quality, lang, reporter, playlistBatchTracks, func(ctx context.Context, _ playlistPart, results []downloadResult) (deliveryReport, error) {
