@@ -382,7 +382,7 @@ func TestPeriodicStoreCleanup(t *testing.T) {
 	if _, err := state.db.Exec(`INSERT INTO telegram_updates(update_id,payload,status,created_at,updated_at) VALUES (1,'{}','done',0,0),(2,'{}','pending',0,0),(3,'{}','done',unixepoch(),unixepoch())`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := state.db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<50001) INSERT INTO media_stage_samples(stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) SELECT 'stage','source',1,1,1,'','','',unixepoch() FROM seq`); err != nil {
+	if _, err := state.db.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<50001) INSERT INTO media_stage_samples(id,stage,source,elapsed_ms,size_bytes,ok,mode,format,quality,created_at) SELECT n*3,'stage','source',1,1,1,'','','',unixepoch() FROM seq`); err != nil {
 		t.Fatal(err)
 	}
 	// Prepare the 50,001-row fixture before timing the background cleanup.
@@ -399,6 +399,11 @@ func TestPeriodicStoreCleanup(t *testing.T) {
 			t.Fatal(err)
 		}
 		if samples == 50000 && updates == 2 {
+			// IDs are deliberately sparse: only the oldest measurement is expired.
+			var first, last int
+			if err := state.db.QueryRowContext(ctx, `SELECT min(id),max(id) FROM media_stage_samples`).Scan(&first, &last); err != nil || first != 6 || last != 50001*3 {
+				t.Fatalf("retained IDs %d..%d, err=%v", first, last, err)
+			}
 			var pending int
 			if err := state.db.QueryRowContext(ctx, "SELECT count(*) FROM telegram_updates WHERE update_id=2 AND status='pending'").Scan(&pending); err != nil || pending != 1 {
 				t.Fatalf("pending=%d err=%v", pending, err)
