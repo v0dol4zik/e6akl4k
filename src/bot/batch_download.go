@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 
 	"musicbot/src/internal/locale"
 )
@@ -40,8 +41,15 @@ func (a *app) downloadConcurrent(ctx context.Context, items []pendingURL, format
 	}
 	close(jobs)
 	var admission trackAdmission
+	var advance func()
+	if items[0].Delivery == "zip" {
+		advance = statusReporterFromContext(ctx).albumProgress(len(unique))
+	}
 	run := func(i int) {
 		prepared[i] = a.prepareBatchSource(ctx, unique[i], format, quality, &admission, queued)
+		if advance != nil && prepared[i].err == nil {
+			advance()
+		}
 	}
 	var workers sync.WaitGroup
 	for range min(a.cfg.BatchDownloadWorkers, a.cfg.DownloadWorkers, len(unique)) {
@@ -109,11 +117,13 @@ func (a *app) prepareCollectionSource(ctx context.Context, item pendingURL, form
 		}
 		defer slot()
 		if a.useLocalZIP(item) {
+			started := time.Now()
 			local, ok, err := a.localZIPMember(ctx, item, format, quality)
 			if err != nil {
 				return nil, err
 			}
 			if ok {
+				logMediaStageContext(ctx, "zip_local_copy", "telegram", started, local.Size, true, "mode", "zip")
 				return []downloadResult{local}, nil
 			}
 		}

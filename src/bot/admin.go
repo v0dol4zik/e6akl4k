@@ -457,7 +457,7 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 	var header string
 	var cached, searchCached, historySearch, failed, previous, multi bool
 	var sourceBytes, outputBytes int64
-	var extractions, transfers int
+	var extractions, transfers, zipCopies int
 	elapsed := map[string]time.Duration{}
 	for rows.Next() {
 		var stage, entry, format, quality, mode string
@@ -490,6 +490,10 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			if ok && sourceBytes == 0 {
 				sourceBytes = size
 			}
+		case "zip_local_copy":
+			if ok {
+				zipCopies++
+			}
 		case "telegram_upload":
 			if ok && outputBytes == 0 {
 				outputBytes = size
@@ -521,10 +525,13 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 		lines = append(lines, trace.stream.describe(lang, sourceBytes, outputBytes, elapsed)...)
 	}
 	// Parallel tracks overlap. Their summed CPU and network durations would
-	// overstate wall time, so report only milestones for collections.
+	// overstate wall time. One album batch has a single wall clock for
+	// preparation; its archive chunks are packed and uploaded in order.
 	stages := []string{"search_results", "choice_wait", "selection_to_delivery", "request_first_delivery", "first_delivery_processing", "request_total", "request_processing"}
 	if !multi {
 		stages = append(stages, "dispatch_queue", "lookup_queue", "voice_recognition", "search_lookup", "download_queue", "source_probe", "source_extract", "source_transfer", "mp3_overlap", "source_postprocess", "telegram_upload", "telegram_file_id_send")
+	} else if _, album := elapsed["zip_prepare"]; album {
+		stages = append(stages, "zip_prepare", "zip_pack", "telegram_upload")
 	}
 	for _, stage := range stages {
 		if d, ok := elapsed[stage]; ok {
@@ -536,6 +543,8 @@ func (a *app) showLastPerf(message *tgbotapi.Message) {
 			}
 			lines = append(lines, locale.Text("perf_"+label, lang)+" · "+shortDuration(d))
 			switch stage {
+			case "zip_prepare":
+				lines = append(lines, "  · "+locale.Text("perf_zip_copies", lang)+" · "+strconv.Itoa(zipCopies))
 			case "search_lookup":
 				lines = append(lines, locale.Text("perf_search_attempts", lang)+" · "+strconv.FormatInt(trace.searchAttempts, 10))
 				if trace.searchAttempts == 1 && !searchCached {

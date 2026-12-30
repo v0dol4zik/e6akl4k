@@ -220,6 +220,9 @@ var texts = map[string]map[string]string{
 	"perf_source_transfer":           {"ru": "получение аудио", "en": "audio transfer"},
 	"perf_mp3_overlap":               {"ru": "из них параллельно с MP3", "en": "of which overlapped MP3 encoding"},
 	"perf_source_postprocess":        {"ru": "обработка аудио", "en": "audio processing"},
+	"perf_zip_prepare":               {"ru": "подготовка треков для ZIP", "en": "ZIP track preparation"},
+	"perf_zip_copies":                {"ru": "локальных копий из Telegram", "en": "local Telegram copies"},
+	"perf_zip_pack":                  {"ru": "упаковка ZIP", "en": "ZIP packaging"},
 	"perf_telegram_upload":           {"ru": "загрузка в Telegram", "en": "telegram upload"},
 	"perf_telegram_file_id_send":     {"ru": "отправка по file_id", "en": "file_id delivery"},
 	"perf_voice_recognition":         {"ru": "распознавание", "en": "recognition"},
@@ -652,6 +655,10 @@ var texts = map[string]map[string]string{
 	"zip_tracks_part": {
 		"ru": "\nтреки {start}–{end}, часть {part}/{total}",
 		"en": "\ntracks {start}–{end}, part {part}/{total}",
+	},
+	"zip_progress": {
+		"ru": "<b>готовлю ZIP…</b>\nобработано уникальных треков: <b>{done}/{total}</b>",
+		"en": "<b>preparing ZIP…</b>\nunique tracks processed: <b>{done}/{total}</b>",
 	},
 	"zip_batch": {
 		"ru": "<b>упаковываю и отправляю архив…</b>\nтреки: <b>{start}–{end}</b> из {total}",
