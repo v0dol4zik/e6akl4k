@@ -198,15 +198,29 @@ func (a *app) handlePrivateSearch(message *tgbotapi.Message, query, lang string)
 		return
 	}
 	operation := a.currentTiming(message.From.ID).begin("single", "text")
-	status := a.sendText(message.Chat.ID, locale.Text("searching", lang), "HTML", nil)
-	a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, status, false, 0)
+	a.presentSearchResults(operation, message.Chat.ID, message.From.ID, query, lang, nil, false, 0)
 }
 
 func (a *app) presentSearchResults(operation *mediaOperation, chatID, userID int64, query, lang string, status *tgbotapi.Message, resolved bool, expectedDuration int) {
 	ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 	defer cancel()
 	ctx = withMediaOperation(ctx, operation)
+	// Only a plain text search needs a new progress message. The cache peek
+	// is a UI hint, not a second source of results: runRankedLookup still owns
+	// expiry, shared work, ranking and timing. Join the send before editing it.
+	var progress chan *tgbotapi.Message
+	if operation.entry == "text" && status == nil {
+		if _, warm := a.searches.get(searchKey(query)); !warm {
+			progress = make(chan *tgbotapi.Message, 1)
+			go func() {
+				progress <- a.sendTextContext(ctx, chatID, locale.Text("searching", lang), "HTML", nil)
+			}()
+		}
+	}
 	candidates, err := a.runRankedLookup(ctx, query, expectedDuration)
+	if progress != nil {
+		status = <-progress
+	}
 	if a.finishLookupStop(ctx, chatID, status, lang, err) {
 		return
 	}

@@ -12,6 +12,7 @@ The project uses calendar-based versions in the form `vYYYY.MM.DD`; an additiona
 
 ### Performance
 
+- Start text lookups while Telegram acknowledges the search status. Send choices directly for a warm page without a separate progress message.
 - Let private `/help` and `/settings` use an available update worker during an active download. Keep pending actions in order and leave the delivery receipt untouched.
 - Prepare a second batch cover only when a spare lookup slot is available. Send covers and report failures in input order.
 - Release the shared download slot before sending a private tag edit. Keep a separate bounded upload slot and the disk reservation through delivery.
