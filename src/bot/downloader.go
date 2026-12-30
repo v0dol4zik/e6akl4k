@@ -915,8 +915,7 @@ func (d *downloader) runDownload(ctx context.Context, url, format, quality, sess
 			// The stream plugin runs the file-based processors itself on fallback.
 			args = append(args, "--write-thumbnail")
 			if fixedMP3 {
-				// Keep the first progress report at 1 KiB and avoid waiting
-				// for multi-MiB reads before feeding the encoder.
+				// Start at 1 KiB. Only the direct HTTP stream hook enables growth.
 				args = append(args, "--no-resize-buffer")
 			}
 		} else {
